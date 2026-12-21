@@ -1,0 +1,80 @@
+// ============================================================
+//  问答（在线阶段）—— 检索 → 拼上下文 → 调模型 → 带引用返回
+//
+//  前置条件：先跑 index.http 里的「建库」，否则向量库是空的，
+//            所有提问都会返回「资料中未找到相关信息」。
+//
+//  观察重点（调试 RAG 的正确姿势）：
+//    先看 citations —— 有没有捞到正确的片段？
+//      ├─ 没有  → 是召回问题，去调 top-k / similarity-threshold
+//      └─ 有但答错 → 是生成问题，去改 system-prompt
+//    不要一上来就换模型。
+//
+//  ★ 首次使用：编辑器右上角选环境「dev」（变量在 http-client.env.json 里）
+// ============================================================
+
+### 1. 基础提问 —— 应该能答（年假制度在 employee-handbook.md）
+# @name askAnnualLeave
+GET {{host}}/api/ask?q=年假有几天
+
+> {%
+    client.test("返回 200", function () {
+        client.assert(response.status === 200, "期望 200，实际 " + response.status);
+    });
+    client.test("命中片段数 > 0", function () {
+        client.assert(response.body.hitCount > 0, "没召回任何片段，检查是否已建库");
+    });
+    client.log("回答：" + response.body.answer);
+    client.log("命中 " + response.body.hitCount + " 个片段：");
+    response.body.citations.forEach(function (c) {
+        client.log("  [" + c.index + "] " + c.source + "#" + c.chunkIndex
+                   + "  score=" + c.score.toFixed(4));
+    });
+%}
+
+### 2. 需要跨段落推理 —— 报销审批权限
+GET {{host}}/api/ask?q=单笔报销超过5000元需要谁审批
+
+### 3. 另一篇文档 —— 故障分级（oncall-runbook.md）
+GET {{host}}/api/ask?q=P0故障要求多久响应
+
+### 4. 拒答验证 ★ 最重要的一条
+// 知识库里根本没有股票信息，正确行为是拒答，而不是编一个出来。
+// 期望：{"answer":"资料中未找到相关信息。","citations":[],"hitCount":0}
+GET {{host}}/api/ask?q=公司的股票代码是多少
+
+> {%
+    client.test("应该拒答", function () {
+        client.assert(response.body.hitCount === 0, "居然命中了片段，说明 similarity-threshold 太松");
+        client.assert(response.body.answer.indexOf("未找到") >= 0, "应该回答未找到相关信息");
+    });
+%}
+
+### 5. 缺参数 —— 期望 400
+// {"error":"缺少必填参数：q", ...}
+GET {{host}}/api/ask
+
+> {%
+    client.test("应该是 400 而不是 500", function () {
+        client.assert(response.status === 400, "实际 " + response.status);
+    });
+%}
+
+### 6. 空参数 —— 期望 400
+// {"error":"参数 q 不能为空"}
+GET {{host}}/api/ask?q=
+
+> {%
+    client.test("应该是 400", function () {
+        client.assert(response.status === 400, "实际 " + response.status);
+    });
+%}
+
+### 7. 带标点与空格的中文 —— 验证 URL 编码
+// IDEA 会自动把中文和全角标点编码成 %XX，不需要手动转义。
+// （用 curl 直接敲中文会得到 Tomcat 的 400，那是命令行没编码，不是接口问题）
+GET {{host}}/api/ask?q=年假可以跨年累计吗？最多结转几天？
+
+### 8. 长问题 —— 观察检索是否还准
+// 这种口语化长问句最容易暴露切片和召回的问题
+GET {{host}}/api/ask?q=我是一个入职4年的员工，今年因为项目上线比较忙没休完年假，请问按照公司规定这些假还能不能留到明年用，最多能留几天，什么时候之前必须用完？

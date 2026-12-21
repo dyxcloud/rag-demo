@@ -46,7 +46,13 @@ api/      RagController + GlobalExceptionHandler + dto/
 - 检索结果必须带 `source` + `chunk_index` 元数据，回答必须能溯源。
 - 召回为空时**直接拒答**，不调用模型（省钱且防幻觉）。
 
-## 五、当前状态与下一步
+## 五、接口调试约定
 
-已完成：建库链路、问答链路、向量落盘/加载、异常中文化。启动与 401 错误路径已验证。
+- 接口调试统一用 `http/` 目录下的 IDEA HTTP Client 文件（`.http`），**不要用 curl 敲中文**：命令行不做 URL 编码，Tomcat 会直接返回 400 HTML 页。
+- `http/http-client.env.json` 定义 `dev` / `docker` 两套 `host` 变量；新增接口时同步补到对应 `.http` 文件并加 `client.test` 断言。
+- 参数校验必须返回 **400**：缺参走 `MissingServletRequestParameterException`，空值走 `IllegalArgumentException`，两者都在 `GlobalExceptionHandler` 里单独处理，不要落到兜底 500。
+
+## 六、当前状态与下一步
+
+已完成：建库链路、问答链路、向量落盘/加载、异常中文化（含 400 参数校验）、IDEA HTTP 调试文件。
 未完成：流式输出、多轮对话、pgvector、混合检索、评测集。

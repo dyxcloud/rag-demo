@@ -34,6 +34,10 @@ public class RagController {
     /** 提问：curl "http://localhost:8080/api/ask?q=年假有几天" */
     @GetMapping("/ask")
     public AskResponse ask(@RequestParam("q") String question) {
-        return ragService.ask(question);
+        if (question == null || question.isBlank()) {
+            // 空问题没必要去调 Embedding 接口，直接挡掉
+            throw new IllegalArgumentException("参数 q 不能为空");
+        }
+        return ragService.ask(question.trim());
     }
 }

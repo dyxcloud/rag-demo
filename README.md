@@ -30,6 +30,10 @@ src/main/java/com/example/ragdemo/
 src/main/resources/
 ├── application.yml                配置（模型、TopK、阈值、切片大小…）
 └── docs/                          示例知识库（员工手册、值班规范）
+http/                              IDEA HTTP Client 调试文件（见 http/README.md）
+├── index.http                     建库 / 重建索引
+├── ask.http                       8 个问答用例（含拒答验证、参数校验）
+└── http-client.env.json           环境变量（dev / docker）
 ```
 
 ## 版本矩阵（勿随意升级）
@@ -89,6 +93,9 @@ curl -X POST http://localhost:8080/api/index
 ```powershell
 curl "http://localhost:8080/api/ask?q=年假有几天"
 ```
+
+> 命令行直接敲中文会 400（shell 没做 URL 编码），要用 `%E5%B9%B4%E5%81%87...` 这种编码形式。
+> **推荐改用 [http/](http/README.md) 下的 `.http` 文件**，IDEA 会自动编码，还能跑断言脚本。
 
 返回：
 

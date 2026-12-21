@@ -1,0 +1,40 @@
+// ============================================================
+//  建库（离线阶段）—— 读取 docs/ → 切片 → 向量化 → 落盘
+//
+//  什么时候跑：
+//    1. 第一次启动后（向量库为空）
+//    2. 改了 src/main/resources/docs/ 下的文档
+//    3. 改了 application.yml 里的 chunk-size / chunk-overlap
+//
+//  注意：这一步会真实调用 Embedding 接口（有少量费用）。
+//        同一份文档重复跑不会报错，只是把整个库重建一遍。
+//
+//  ★ 首次使用：点击编辑器右上角的运行配置下拉框，选择环境「dev」
+//    （变量定义在 http-client.env.json 里）
+// ============================================================
+
+### 1. 建库 / 重建索引
+# @name index
+POST {{host}}/api/index
+
+> {%
+    client.test("返回 200", function () {
+        client.assert(response.status === 200, "期望 200，实际 " + response.status);
+    });
+    client.test("拿到了切片数", function () {
+        client.assert(response.body.chunks > 0, "chunks 应该大于 0");
+    });
+    client.log("本次写入切片数：" + response.body.chunks);
+%}
+
+### 2. 建库后再问一次（确认向量库已就绪）
+// 依赖上一个请求的结果不重要，这条只是快速冒烟
+GET {{host}}/api/ask?q=年假有几天
+
+> {%
+    client.test("能召回片段", function () {
+        client.assert(response.body.hitCount > 0,
+            "没召回任何片段 —— 建库没成功，或 DASHSCOPE_API_KEY 无效");
+    });
+    client.log("回答：" + response.body.answer);
+%}
