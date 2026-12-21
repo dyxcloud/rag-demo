@@ -1,0 +1,52 @@
+# AGENTS.md — rag-demo 项目约定
+
+> 本文件记录项目的技术决策与踩坑结论。新会话开始前请先读本文件。
+
+## 一、技术栈与版本（锁死，勿随意升级）
+
+| 组件 | 版本 | 说明 |
+|---|---|---|
+| Spring Boot | **4.2.0** | Spring AI Alibaba 2.1.0.1 官方对齐版本，不要升到 4.2.x 其它补丁 |
+| Spring AI | **2.1.0** | 核心：ChatClient / VectorStore / Document |
+| Spring AI Alibaba | **2.1.0.1** | DashScope 适配 |
+| JDK | 21+（本机 25） | `java.version=21`，编译目标 21 |
+
+三个 BOM 必须全部 import，且 `spring-ai-bom` **放最后**（后导入者优先）：
+`spring-ai-alibaba-bom` → `spring-ai-alibaba-extensions-bom` → `spring-ai-bom`。
+
+## 二、Optional 依赖坑（本项目最贵的教训）
+
+Spring AI 的 starter **不会传递** optional 依赖，编译能过、打 jar 就缺类。以下三个必须**显式声明**：
+
+```xml
+org.springframework.ai:spring-ai-client-chat     <!-- ChatClient，否则 NoClassDefFoundError -->
+org.springframework.ai:spring-ai-rag             <!-- RetrievalAugmentationAdvisor -->
+com.alibaba.cloud.ai:spring-ai-alibaba-dashscope <!-- DashScopeApi，否则 EmbeddingModel Bean 不创建 -->
+```
+
+排查手法：`mvn dependency:tree | findstr optional` 看到 `(optional)` 就说明没传递进来；
+启动报 `@ConditionalOnClass did not find required class` 就是这一类问题。
+
+## 三、本机构建约定
+
+- **所有 mvn 命令必须带 `-s mvn-settings.xml`**：本机 `~/.m2` 权限受限写不进，且需走 VPN 代理 `127.0.0.1:5782`，仓库落在项目内 `.m2repo`。
+- **pwsh 里不要用 `Start-Process` 起 java**：环境变量里同时存在 `NO_PROXY`/`no_proxy` 等大小写重复键，PowerShell 会抛 `已添加了具有相同键的项`。改用后台任务 `java -jar ... | Tee-Object`。
+- **`Invoke-WebRequest`/`curl.exe` 出网失败**（schannel SEC_E_NO_CREDENTIALS），但 Java 侧走代理正常。需要下载时用 Java 或 Maven。
+
+## 四、代码结构约定
+
+```
+config/   RagConfig(Bean) + RagProperties(record 绑定 rag.*)
+service/  IngestService(建库) / RagService(问答)
+api/      RagController + GlobalExceptionHandler + dto/
+```
+
+- 配置一律走 `rag.*`，绑定在 `RagProperties` record，不要在代码里写死数字。
+- **API Key 只能来自环境变量 `DASHSCOPE_API_KEY`**，yml 里写 `${DASHSCOPE_API_KEY:}`，禁止硬编码。
+- 检索结果必须带 `source` + `chunk_index` 元数据，回答必须能溯源。
+- 召回为空时**直接拒答**，不调用模型（省钱且防幻觉）。
+
+## 五、当前状态与下一步
+
+已完成：建库链路、问答链路、向量落盘/加载、异常中文化。启动与 401 错误路径已验证。
+未完成：流式输出、多轮对话、pgvector、混合检索、评测集。

@@ -1,0 +1,38 @@
+package com.example.ragdemo.api;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.util.Map;
+
+/**
+ * 统一异常处理：新手最容易踩的是 Key 没配、Key 无效、模型名写错，
+ * 这里把它们翻译成能看懂的中文提示，而不是一大段堆栈。
+ */
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<Map<String, String>> handleState(IllegalStateException e) {
+        log.warn("业务异常：{}", e.getMessage());
+        return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, String>> handleOther(Exception e) {
+        log.error("请求处理失败", e);
+        String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        if (msg.contains("api-key") || msg.contains("401") || msg.contains("InvalidApiKey")) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("error", "调用模型失败，请检查 DASHSCOPE_API_KEY 是否正确配置", "detail", msg));
+        }
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(Map.of("error", "服务内部错误", "detail", msg));
+    }
+}

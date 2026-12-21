@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  本机专用的 Maven 配置（不要提交到公共仓库）。
+  用法：mvn -s mvn-settings.xml -B clean package
+
+  为什么需要它：
+  1. 本机 C:\Users\<你>\.m2 目录权限受限，写不进去，所以把仓库改到项目内的 .m2repo；
+  2. 访问 Maven 中央仓库需要走本机 VPN 代理 127.0.0.1:5782。
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+
+    <localRepository>.m2repo</localRepository>
+
+    <proxies>
+        <proxy>
+            <id>local-vpn</id>
+            <active>true</active>
+            <protocol>http</protocol>
+            <host>127.0.0.1</host>
+            <port>5782</port>
+            <nonProxyHosts>localhost|127.0.0.1</nonProxyHosts>
+        </proxy>
+    </proxies>
+
+    <mirrors>
+        <mirror>
+            <id>aliyun</id>
+            <name>Aliyun Public</name>
+            <url>https://maven.aliyun.com/repository/public</url>
+            <mirrorOf>central</mirrorOf>
+        </mirror>
+    </mirrors>
+</settings>

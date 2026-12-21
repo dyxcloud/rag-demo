@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!--
+      父 POM：Spring Boot 4.2.0
+      说明：Spring AI Alibaba 2.1.0.1 官方对齐的 Boot 版本就是 4.2.0（不是 4.2.1），
+            这里锁死 4.2.0，避免 Boot 补丁版本把 Spring AI 的传递依赖顶掉。
+    -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.2.0</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.example</groupId>
+    <artifactId>rag-demo</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <name>rag-demo</name>
+    <description>从零开始的 RAG 学习项目（Spring AI Alibaba + 阿里百炼 DashScope）</description>
+
+    <properties>
+        <java.version>21</java.version>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <!-- 三方版本必须成组升级，见 README「版本矩阵」一节 -->
+        <spring-ai.version>2.1.0</spring-ai.version>
+        <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!--
+              三个 BOM 缺一不可（官方文档 docs/versions 要求）：
+              1) spring-ai-alibaba-bom      -> Agent Framework / Graph / RAG 等主仓库组件
+              2) ...-extensions-bom         -> DashScope、文档解析器、阿里云向量库 Starter
+              3) spring-ai-bom              -> Spring AI 核心（VectorStore、ChatClient、Document ...）
+              后导入者优先，因此 spring-ai-bom 放最后，保证核心版本以 Spring AI 官方为准。
+            -->
+            <dependency>
+                <groupId>com.alibaba.cloud.ai</groupId>
+                <artifactId>spring-ai-alibaba-bom</artifactId>
+                <version>${spring-ai-alibaba.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.alibaba.cloud.ai</groupId>
+                <artifactId>spring-ai-alibaba-extensions-bom</artifactId>
+                <version>${spring-ai-alibaba.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-bom</artifactId>
+                <version>${spring-ai.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <!-- Web 层。注意：Boot 4.x 里 spring-boot-starter-web 已废弃，官方替代品是 webmvc -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+
+        <!-- 通义千问 Chat + text-embedding 的自动配置（含 spring.ai.dashscope.* 配置项） -->
+        <dependency>
+            <groupId>com.alibaba.cloud.ai</groupId>
+            <artifactId>spring-ai-alibaba-starter-dashscope</artifactId>
+        </dependency>
+
+        <!--
+          DashScope 的实现核心（DashScopeApi / DashScopeChatModel / DashScopeEmbeddingModel）。
+          同样是 optional 依赖，starter 只带了 autoconfigure 那一层；
+          不显式声明的话，自动配置的 @ConditionalOnClass 找不到 DashScopeApi，
+          EmbeddingModel Bean 就不会被创建，启动报“找不到 EmbeddingModel”。
+        -->
+        <dependency>
+            <groupId>com.alibaba.cloud.ai</groupId>
+            <artifactId>spring-ai-alibaba-dashscope</artifactId>
+        </dependency>
+
+        <!-- 文档解析：Apache Tika，一个 Reader 同时吃 md / txt / docx / pdf / xlsx -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-tika-document-reader</artifactId>
+        </dependency>
+
+        <!-- 向量库抽象 + SimpleVectorStore（内存实现，零外部依赖，适合第一阶段） -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-vector-store</artifactId>
+        </dependency>
+
+        <!--
+          ChatClient（统一的大模型调用门面）。
+          必须显式声明：它是 starter 里的 optional 依赖，Maven 不会传递给你，
+          只在编译期“看起来”可用，打出来的 jar 里却没有 → 启动时报
+          NoClassDefFoundError: org/springframework/ai/chat/client/ChatClient$Builder
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-client-chat</artifactId>
+        </dependency>
+
+        <!-- RAG 模块（RetrievalAugmentationAdvisor 等）。同样是 optional，必须显式声明 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-rag</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

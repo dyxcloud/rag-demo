@@ -1,0 +1,44 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: rag-demo
+  ai:
+    dashscope:
+      # 千万不要把真实 Key 写进代码或提交到 Git。用环境变量注入：
+      #   Windows PowerShell:  $env:DASHSCOPE_API_KEY="sk-xxx"
+      #   Linux / macOS:       export DASHSCOPE_API_KEY="sk-xxx"
+      api-key: ${DASHSCOPE_API_KEY:}
+      chat:
+        options:
+          model: qwen-plus
+          temperature: 0.2
+      embedding:
+        options:
+          model: text-embedding-v3
+          dimensions: 1024
+
+rag:
+  # 每次检索召回多少个切片
+  top-k: 4
+  # 相似度低于该值的切片直接丢弃（0~1，越大越严格）
+  similarity-threshold: 0.35
+  # 切片大小（token 数）与重叠量
+  chunk-size: 400
+  chunk-overlap: 50
+  # 知识库文档位置（支持通配符，可写 classpath: 或 file:）
+  docs-location: classpath:docs/*.md
+  # 向量库落盘位置（重启后不用重新调用 Embedding 接口）
+  store-path: ./data/vector-store.json
+  # 系统提示词：约束模型“只依据资料回答”
+  system-prompt: |
+    你是一个严谨的企业知识库助手。规则：
+    1. 只能依据【参考资料】回答，不得编造资料里没有的内容。
+    2. 回答时用 [1] [2] 这样的编号标注引用的资料片段。
+    3. 如果参考资料不足以回答，直接回答：资料中未找到相关信息。
+    4. 回答使用简体中文，条理清晰，不要复述整个资料原文。
+
+logging:
+  level:
+    com.example.ragdemo: DEBUG
