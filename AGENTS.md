@@ -29,7 +29,7 @@ com.alibaba.cloud.ai:spring-ai-alibaba-dashscope <!-- DashScopeApi，否则 Embe
 
 ## 三、本机构建约定
 
-- **所有 mvn 命令必须带 `-s mvn-settings.xml`**：本机 `~/.m2` 权限受限写不进，且需走 VPN 代理 `127.0.0.1:5782`，仓库落在项目内 `.m2repo`。
+- **Maven 直接使用全局配置**：全局 `~/.m2/settings.xml` 已配置国内镜像仓库，本地仓库使用默认的 `~/.m2/repository`。项目内不再保留 `mvn-settings.xml`，运行 `mvn` 时不要加 `-s`，也不要修改 `localRepository` 或代理配置。
 - **pwsh 里不要用 `Start-Process` 起 java**：环境变量里同时存在 `NO_PROXY`/`no_proxy` 等大小写重复键，PowerShell 会抛 `已添加了具有相同键的项`。改用后台任务 `java -jar ... | Tee-Object`。
 - **`Invoke-WebRequest`/`curl.exe` 出网失败**（schannel SEC_E_NO_CREDENTIALS），但 Java 侧走代理正常。需要下载时用 Java 或 Maven。
 

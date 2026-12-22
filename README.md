@@ -68,11 +68,13 @@ $env:DASHSCOPE_API_KEY="sk-你的key"
 setx DASHSCOPE_API_KEY "sk-你的key"
 ```
 
+> 设置用户级环境变量后，必须**重新打开终端 / 完全重启 IDEA**（不是只点 Rerun），新启动的进程才能读到；已经运行的 IDEA 会继续使用旧环境。
+
 ## 跑起来
 
 ```powershell
-# 编译（必须带 -s mvn-settings.xml，原因见该文件里的注释）
-mvn -s mvn-settings.xml -B clean package -DskipTests
+# 编译（使用全局 Maven 配置与 ~/.m2 本地仓库）
+mvn -B clean package -DskipTests
 
 # 启动
 java -jar target/rag-demo-0.0.1-SNAPSHOT.jar
