@@ -1,0 +1,71 @@
+# rag-demo 项目规则记忆（跨 agent 共享）
+
+> 本文件是**项目级长期规则**的唯一落盘位置，所有 agent 共用。
+> 入口关联：`AGENTS.md`（新会话先读）；WorkBuddy 的 `.workbuddy/memory/` 只保留会话工作日志和指向本文件的指针。
+> 最近更新：2026-12-22
+
+## 1. 文档分工
+
+| 文档 | 内容 | 约定 |
+|---|---|---|
+| `AGENTS.md` | 技术栈版本、坑、代码结构、接口调试约定、文档入口 | 新会话必读 |
+| `.agents/PROJECT_PLAN.md` | 项目背景/动机/路线 M1–M6/实验计划/简历目标 | 长期规划 |
+| `.agents/MEMORY.md` | 本文件：跨 agent 规则记忆 | 规则类记忆优先写这里 |
+| `.agents/skills/rag-demo-knowledge/SKILL.md` | Spring AI / DashScope 踩坑速查 | 改代码/排障前查 |
+| `TASK_STATE.md` | 交接快照：当前真实进度、阻塞、下一步 | **只读，用户要求不修改** |
+| `.workbuddy/memory/YYYY-MM-DD.md` | WorkBuddy 会话工作日志 | 仅日志，不做规则主存储 |
+
+## 2. 学习计划深度分级（M1–M6）
+
+来源：`.agents/PROJECT_PLAN.md §4`（此前临时 M1–M4 映射作废）。
+
+| 级别 | 阶段 | 内容 |
+|---|---|---|
+| **M1** | 基础框架与调用链路 | Spring Boot + Spring AI Alibaba 工程；DashScope Chat / Embedding API；异常/400 |
+| **M2** | 传统 RAG 基础链路 | 读文档 → 切片 → 向量化 → SimpleVectorStore → TopK 检索 → Prompt 注入 → 回答 + 引用 + 拒答 |
+| **M3** | 传统 RAG 关键环节深挖（重点） | A 多语料解析（md/txt/docx/pdf 文本与扫描/xlsx/csv/html）/ B 分块策略 / C TopK+阈值调参 / D 重排 |
+| **M4** | 评测闭环 | 40 题评测集；Recall@5、引用支撑率、拒答准确率、延迟、Token 成本；M3 的量化依据 |
+| **M5** | 增强检索与工程化 | 混合检索（BM25+向量+RRF）、SSE 流式、多轮对话、pgvector、异步入库、去重/增量、重试限流、超时降级、Token 统计、Redis、权限过滤 |
+| **M6** | 有界 Agentic RAG（加分） | 检索封装 Tool、查询改写、最多 2 轮检索、证据不足拒答、基线对比 |
+| 不做 | — | GraphRAG、多 Agent、微调、手写 ANN 索引 |
+
+优先级：**M3 + M4 当前主线**；M5 按需逐项落地；M6 后置。混合检索等 M3/M4 有数据后再决定。
+
+## 3. 技术点讨论规则（2026-12-22 用户指定）
+
+凡提到「要学习 / 要验证 / 新增」的技术点，必须同时标注两个指标：
+
+1. **深度**：属于 M1–M6 哪一级（基础还是后期）。
+2. **重要程度**：现实业界使用广泛度（高 / 中 / 低 + 一句理由）。
+
+不要只报技术名词让用户自己猜定位。用户原话：像 SSE 这种学习计划里没点名的技术，不标注就会很懵。
+
+## 4. 协作约定
+
+- 用中文回复，直接、结构化，优先表格/编号列出结论与依据。
+- 用户最初的 4 条学习规划是路线校准基准：框架调用链路 → 传统 RAG 链路 → 关键技术点重点调试（解析/分块/TopK/重排）→ 混合检索等按效果再说。
+- **项目规则/偏好记忆优先沉淀在 `.agents/`**，并同步在 `AGENTS.md` 留入口；不要只写在 `.workbuddy/memory/MEMORY.md`。
+- 进度类信息以 `TASK_STATE.md` 与实机验证为准；历史对话里的“已完成”不等于当前可用。
+- 简历素材只写实际跑过、能讲清、能演示的内容；不得虚构生产上线或指标。
+
+## 5. 编码规则（2026-12-22 用户指定）
+
+- 用户不熟悉 **JDK 11 及以后**的语法。代码中凡用到 JDK 11+ 的新关键字/新语法，**必须就地写注释说明它的作用**，不要让用户靠猜。
+- 常见需要注释的语法（本项目 JDK 21 编译，均可使用）：
+  - `var` 局部变量类型推断（JDK 10）
+  - 文本块 `"""..."""`（JDK 15），多行字符串免转义/免拼接
+  - `instanceof Type name` 模式匹配（JDK 16），判断类型同时绑定变量，免强转
+  - `record` 记录类（JDK 16），自动生成构造器、访问器、equals/hashCode/toString，用于只读 DTO / 配置绑定
+  - `sealed interface ... permits ...` 密封类型（JDK 17），限定只允许列出的子类实现
+  - `switch` 表达式 / 箭头 case（JDK 14）、`case Type t ->` 模式匹配（JDK 21）
+  - `List.of()/Map.of()`（JDK 9）、`Optional.orElseThrow()` 无参（JDK 10）、`String.isBlank()/strip()`（JDK 11）等新 API，必要时同样注释
+- 注释写法：一句话讲清「这是什么语法 + 在这里起什么作用」，不写教科书式长文。
+- 存量代码已用到：`record`、`sealed/permits`、文本块、`instanceof` 模式匹配、三元表达式里的模式变量；后续改动不要删这些注释。
+
+## 6. 关键决策速查
+
+- 问答主链路统一走 `RetrievalAugmentationAdvisor`；空召回拒答用自定义 `QueryAugmenter` 抛 `EmptyRetrievalException`，不调用模型。
+- 流式接口 `GET /api/ask/stream`，事件契约 `citations → delta* → done / refusal / failed`；响应必须 UTF-8。
+- 多模态模型（如 `qwen4-35b-a3b`）需 `spring.ai.dashscope.chat.options.multi-model=true` 走 multimodal 端点。
+- 重建索引前先清空旧向量，避免重复切片/新旧 embedding 混杂。
+- 技术细节以 `AGENTS.md` 与 `.agents/skills/rag-demo-knowledge/SKILL.md` 为准，本节只做索引。
