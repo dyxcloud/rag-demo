@@ -7,6 +7,7 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.tika.TikaDocumentReader;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.stereotype.Service;
@@ -82,13 +83,18 @@ public class IngestService {
             log.info("已切片 {} -> {} 片", source, split.size());
         }
 
-        // 4) 写入向量库（内部会调用 Embedding 模型），分批避免超出接口限制
+        // 4) 重建索引前先清空旧向量：SimpleVectorStore.add 是追加而不是覆盖，
+        //    不清空会导致重复切片；更换 embedding 模型后旧向量还会与新向量混在一起。
+        //    SimpleVectorStore 没有 clear()，用 NIN 空列表构造全匹配条件删除全部文档。
+        vectorStore.delete(new FilterExpressionBuilder().nin("source", List.<Object>of()).build());
+
+        // 5) 写入向量库（内部会调用 Embedding 模型），分批避免超出接口限制
         for (int i = 0; i < chunks.size(); i += EMBED_BATCH_SIZE) {
             int end = Math.min(i + EMBED_BATCH_SIZE, chunks.size());
             vectorStore.add(chunks.subList(i, end));
         }
 
-        // 5) 落盘，下次启动直接复用
+        // 6) 落盘，下次启动直接复用
         File file = new File(props.storePath());
         File parent = file.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {

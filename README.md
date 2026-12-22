@@ -26,18 +26,19 @@ src/main/java/com/example/ragdemo/
 │   └── RagProperties.java         绑定 application.yml 的 rag.* 配置
 ├── service/
 │   ├── IngestService.java         建库：读取 → 切片 → 向量化 → 落盘
-│   ├── RagService.java            问答：调增强后的 ChatClient → 取召回文档 → 返回引用
+│   ├── RagService.java            问答：同步 ask + 流式 streamAsk
 │   └── EmptyRetrievalException.java 空召回信号：直接拒答，不调用模型
 └── api/
-    ├── RagController.java         POST /api/index、GET /api/ask
+    ├── RagController.java         POST /api/index、GET /api/ask、GET /api/ask/stream
     ├── GlobalExceptionHandler.java 把 Key 错误翻译成人话
-    └── dto/                       AskResponse、Citation
+    └── dto/                       AskResponse、Citation、RagStreamEvent
 src/main/resources/
-├── application.yml                配置（模型、TopK、阈值、切片大小…）
+├── application.yml                配置（模型、TopK、阈值、切片大小、流式超时…）
 └── docs/                          示例知识库（员工手册、值班规范）
 http/                              IDEA HTTP Client 调试文件（见 http/README.md）
 ├── index.http                     建库 / 重建索引
-├── ask.http                       8 个问答用例（含拒答验证、参数校验）
+├── ask.http                       8 个同步问答用例（含拒答验证、参数校验）
+├── ask-stream.http                4 个 SSE 流式用例
 └── http-client.env.json           环境变量（dev / docker）
 ```
 
@@ -123,7 +124,37 @@ curl "http://localhost:8080/api/ask?q=年假有几天"
 - Spring AI 内置的 `ContextualQueryAugmenter.allowEmptyContext(false)` 在空召回时仍会调用模型（只是换成拒答提示词）。本项目要求「空召回不调模型」，所以自定义 `QueryAugmenter` 在召回为空时抛 `EmptyRetrievalException`，由 `RagService` 捕获并返回 `hitCount=0`。
 - 命中文档直接从 `ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT)` 取，按顺序生成 `citations`，不再二次检索，避免两次结果不一致。
 
-### 4) 验证「会拒答」
+### 4) 流式问答（SSE）
+
+```powershell
+# -N 关闭 curl 缓冲，才能看到逐条到达的事件
+curl -N "http://localhost:8080/api/ask/stream?q=%E5%B9%B4%E5%81%87%E6%9C%89%E5%87%A0%E5%A4%A9"
+```
+
+事件契约固定为 `citations → delta* → done`，异常分支为单独的 `refusal` 或 `failed`：
+
+```
+event:citations
+data: {"citations":[{"index":1,"source":"employee-handbook.md",...}],"hitCount":1}
+
+event:delta
+data: {"content":"年假天数"}
+
+event:delta
+data: {"content":"根据工龄确定……"}
+
+event:done
+data: {"answer":"拼接后的完整回答……"}
+```
+
+- 空召回只发 `refusal`（`{"answer":"资料中未找到相关信息。"}`），仍然不调用模型。
+- 检索/模型/超时异常统一转成 `failed`（`{"error":"..."}`），不再向 SSE 连接抛异常。
+- `rag.stream-timeout` 控制相邻两个事件的最大等待时间，超时后发 `failed` 收尾。
+- 实现上复用同一个 `RetrievalAugmentationAdvisor`：`ChatClient...stream().chatClientResponse()` 的每个 chunk 都带着本次召回的 context，第一个 chunk 到达时先发 `citations`，后续文本作为 `delta` 推送。
+- 响应头显式带 `Content-Type: text/event-stream;charset=UTF-8`（`RagController` 里 `response.setCharacterEncoding("UTF-8")`），否则 IDEA HTTP Client 等客户端会按 ISO-8859-1 解码中文导致乱码。
+- 想直观看到逐字输出效果：启动后打开 <http://localhost:8080/stream.html>（`src/main/resources/static/stream.html`），页面用 `fetch` + `ReadableStream` 解析 SSE 并实时渲染，同时显示每个事件的到达时间线。
+
+### 5) 验证「会拒答」
 
 ```powershell
 curl "http://localhost:8080/api/ask?q=公司的股票代码是多少"
@@ -145,17 +176,22 @@ curl "http://localhost:8080/api/ask?q=公司的股票代码是多少"
 
 调参口诀：**先看召回对不对，再看回答好不好。** 回答错了，九成是召回没捞到正确片段。
 
+## 换模型时的坑
+
+- `spring.ai.dashscope.chat.options.multi-model: true`：当前使用的 `qwen4-35b-a3b` 是多模态输入模型，但 Spring AI Alibaba 2.1.0.1 的内置白名单还没收录它，不设置时会被路由到 `text-generation` 端点，DashScope 返回 `400 InvalidParameter: url error, please check url`。强制走 `multimodal-generation` 后即可正常调用；换回 `qwen-plus` 等纯文本模型如果报端点错误，再去掉这一项。
+- 换 embedding 模型后必须重建索引：`POST /api/index` 会先清空旧向量再写入，避免新旧模型向量混在一起或重复引用。
+- 模型名写错、余额不足、免费额度用尽等都会返回 HTTP 400/403，日志里现在会带出 DashScope 的响应体，先看 `request_id` 和 `message`。
+
 ## 已知限制（这是 demo，不是生产）
 
 - 向量库在内存 + JSON 文件，重启加载、无并发写入保护 → 生产换 **pgvector / Milvus / Elasticsearch**
 - 只有向量检索，没有关键词检索 → 生产用 **BM25 + 向量混合检索 + RRF 融合**
 - 切片按固定 token 数，不看文档结构 → 可改为按标题层级切
-- 没有多轮对话、没有流式输出、没有鉴权
+- 没有多轮对话、没有鉴权
 - 没有评测集，无法量化「改完到底变好没有」
 
 ## 下一步练习（建议顺序）
 
-1. 加流式输出（`/api/ask/stream`，SSE）
-2. 加多轮对话（`ChatMemory`），并观察「指代消解」问题
-3. 换 pgvector，把向量真正存进数据库
-4. 造 20 条「问题 + 标准答案 + 应命中的文档」评测集，算 Recall@4 与引用支撑率
+1. 加多轮对话（`ChatMemory`），并观察「指代消解」问题
+2. 换 pgvector，把向量真正存进数据库
+3. 造 20 条「问题 + 标准答案 + 应命中的文档」评测集，算 Recall@4 与引用支撑率

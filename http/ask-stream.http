@@ -1,0 +1,20 @@
+// ============================================================
+//  流式问答（SSE）—— 事件序列：citations → delta* → done / refusal / failed
+//
+//  前置条件：先跑 index.http 建库。
+//  在 IDEA 中直接点击 ▶ 即可看到逐条到达的 SSE 事件。
+// ============================================================
+
+### 1. 正常流式问答 —— citations → delta* → done
+GET {{host}}/api/ask/stream?q=年假有几天
+Accept: text/event-stream
+
+### 2. 空召回拒答 —— 只收到 refusal 事件，不调用模型
+GET {{host}}/api/ask/stream?q=火星基地的氧气配额是多少
+Accept: text/event-stream
+
+### 3. 空参数 —— 期望 400 JSON（不是 SSE）
+GET {{host}}/api/ask/stream?q=
+
+### 4. 缺参数 —— 期望 400 JSON
+GET {{host}}/api/ask/stream

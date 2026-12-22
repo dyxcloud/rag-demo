@@ -21,7 +21,8 @@ VS Code 用户可装 `REST Client` 扩展，语法基本兼容。
 | 文件 | 内容 |
 |---|---|
 | [index.http](index.http) | 建库 / 重建索引，建完自动冒烟问一次 |
-| [ask.http](ask.http) | 8 个问答用例：正常答、跨段落推理、另一篇文档、**拒答验证**、缺参、空参、中文标点、长问句 |
+| [ask.http](ask.http) | 8 个同步问答用例：正常答、跨段落推理、另一篇文档、**拒答验证**、缺参、空参、中文标点、长问句 |
+| [ask-stream.http](ask-stream.http) | 4 个 SSE 流式用例：正常流、空召回拒答、空参、缺参 |
 | [http-client.env.json](http-client.env.json) | 环境变量，`dev` / `docker` 两套 |
 
 ## 断言脚本

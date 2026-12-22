@@ -31,6 +31,9 @@ public class RagConfig {
     /**
      * Advisor 负责改写后的用户消息模板：{context} 是带编号与来源的命中片段，{query} 是原始问题。
      * 约束模型行为的规则仍放在 rag.system-prompt 中，由 RagService 作为 system 消息传入。
+     *
+     * <p>语法说明：三个双引号 {@code """} 是 JDK 15 的文本块语法，用来写多行字符串，
+     * 换行和缩进会自动保留，不需要写 {@code \n} 和 {@code +} 拼接。</p>
      */
     private static final String AUGMENTED_QUERY_TEMPLATE = """
             【参考资料】

@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: rag-demo
+  mvc:
+    async:
+      # SSE 长连接的整体上限，避免容器默认 30s 把仍在输出的长回答切断
+      request-timeout: 180s
   ai:
     dashscope:
       # 千万不要把真实 Key 写进代码或提交到 Git。用环境变量注入：
@@ -12,11 +16,15 @@ spring:
       api-key: ${DASHSCOPE_API_KEY:}
       chat:
         options:
-          model: qwen-plus
+          model: qwen4-35b-a3b
           temperature: 0.2
+          # qwen4-35b-a3b 是多模态输入模型，但 Spring AI Alibaba 2.1.0.1 的多模态白名单还没有它，
+          # 默认会路由到 text-generation 端点并报 400 url error，这里强制走 multimodal-generation。
+          # 换回纯文本模型（如 qwen-plus）时如果报端点错误，需要去掉这一行。
+          multi-model: true
       embedding:
         options:
-          model: text-embedding-v3
+          model: text-embedding-v4
           dimensions: 1024
 
 rag:
@@ -31,6 +39,8 @@ rag:
   docs-location: classpath:docs/*.md
   # 向量库落盘位置（重启后不用重新调用 Embedding 接口）
   store-path: ./data/vector-store.json
+  # 流式输出时相邻两个事件的最大等待时间，超时则终止并返回 failed 事件
+  stream-timeout: 60s
   # 系统提示词：约束模型“只依据资料回答”
   system-prompt: |
     你是一个严谨的企业知识库助手。规则：
@@ -42,3 +52,6 @@ rag:
 logging:
   level:
     com.example.ragdemo: DEBUG
+    # 空召回拒答会触发 BaseAdvisor 抛异常，Spring AI 聚合器随之打 ERROR 噪声；
+    # 真正的失败已由 RagService 记录日志并转成 failed 事件，这里关掉避免误导。
+    org.springframework.ai.chat.model.MessageAggregator: OFF

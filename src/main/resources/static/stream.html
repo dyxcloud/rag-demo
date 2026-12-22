@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>RAG 流式问答演示</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --bg: #f6f7f9;
+            --card: #ffffff;
+            --border: #dfe3e8;
+            --text: #1f2328;
+            --muted: #667085;
+            --accent: #2563eb;
+            --accent-text: #ffffff;
+            --ok: #067647;
+            --warn: #b54708;
+            --err: #b42318;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #0f1115;
+                --card: #171a21;
+                --border: #2a2f3a;
+                --text: #e6e8eb;
+                --muted: #98a2b3;
+                --accent: #3b82f6;
+                --ok: #6ce9a6;
+                --warn: #fdb022;
+                --err: #fda29b;
+            }
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 32px 16px;
+            background: var(--bg);
+            color: var(--text);
+            font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        }
+        .wrap { max-width: 860px; margin: 0 auto; display: grid; gap: 16px; }
+        h1 { font-size: 20px; font-weight: 600; margin: 0; }
+        .sub { color: var(--muted); margin: 4px 0 0; font-size: 13px; }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 16px;
+        }
+        form { display: flex; gap: 8px; }
+        input[type="text"] {
+            flex: 1;
+            min-width: 0;
+            padding: 10px 12px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: transparent;
+            color: var(--text);
+            font: inherit;
+            outline: none;
+        }
+        input[type="text"]:focus { border-color: var(--accent); }
+        button {
+            padding: 10px 16px;
+            border: 0;
+            border-radius: 8px;
+            background: var(--accent);
+            color: var(--accent-text);
+            font: inherit;
+            font-weight: 500;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        button.ghost {
+            background: transparent;
+            color: var(--muted);
+            border: 1px solid var(--border);
+            padding: 6px 10px;
+            font-weight: 400;
+            font-size: 12px;
+        }
+        .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+        .section-title {
+            font-size: 12px;
+            font-weight: 500;
+            color: var(--muted);
+            margin: 0 0 8px;
+            letter-spacing: 0.02em;
+        }
+        #answer {
+            min-height: 76px;
+            white-space: pre-wrap;
+            word-break: break-word;
+            font-size: 15px;
+        }
+        #answer .cursor {
+            display: inline-block;
+            width: 8px;
+            height: 1.1em;
+            vertical-align: -2px;
+            background: var(--accent);
+            animation: blink 1s steps(1) infinite;
+        }
+        @keyframes blink { 50% { opacity: 0; } }
+        #status { font-size: 12px; color: var(--muted); margin-top: 8px; }
+        #status.ok { color: var(--ok); }
+        #status.warn { color: var(--warn); }
+        #status.err { color: var(--err); }
+        #citations { display: grid; gap: 8px; }
+        .citation {
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 10px 12px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+        .citation b { color: var(--text); font-weight: 500; }
+        .citation .text {
+            margin-top: 6px;
+            color: var(--text);
+            white-space: pre-wrap;
+            max-height: 96px;
+            overflow: auto;
+        }
+        .log { max-height: 180px; overflow: auto; font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
+        .log div { white-space: pre-wrap; word-break: break-all; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <div>
+        <h1>RAG 流式问答演示</h1>
+        <p class="sub">SSE 事件：citations → delta* → done / refusal / failed，逐条到达并实时渲染。</p>
+    </div>
+
+    <div class="card">
+        <form id="form">
+            <input id="q" type="text" placeholder="输入问题，例如：年假有几天" autocomplete="off">
+            <button id="send" type="submit">提问</button>
+        </form>
+        <div class="presets">
+            <button class="ghost" type="button" data-q="年假有几天">年假有几天</button>
+            <button class="ghost" type="button" data-q="单笔报销超过5000元需要谁审批">报销审批权限</button>
+            <button class="ghost" type="button" data-q="火星基地的氧气配额是多少">空召回拒答</button>
+        </div>
+    </div>
+
+    <div class="card">
+        <p class="section-title">回答</p>
+        <div id="answer"></div>
+        <div id="status">等待提问</div>
+    </div>
+
+    <div class="card">
+        <p class="section-title">引用来源</p>
+        <div id="citations"></div>
+    </div>
+
+    <div class="card">
+        <p class="section-title">事件到达时间线</p>
+        <div id="log" class="log"></div>
+    </div>
+</div>
+
+<script>
+    const form = document.getElementById('form');
+    const input = document.getElementById('q');
+    const sendBtn = document.getElementById('send');
+    const answerEl = document.getElementById('answer');
+    const statusEl = document.getElementById('status');
+    const citationsEl = document.getElementById('citations');
+    const logEl = document.getElementById('log');
+
+    let controller = null;
+
+    function setStatus(text, cls) {
+        statusEl.textContent = text;
+        statusEl.className = cls || '';
+    }
+
+    function logEvent(name, data) {
+        const t = ((performance.now() - startAt) / 1000).toFixed(2);
+        const div = document.createElement('div');
+        div.textContent = `${t.padStart(5)}s  event:${name}  ${data}`;
+        logEl.appendChild(div);
+        logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function renderCitations(payload) {
+        citationsEl.innerHTML = '';
+        (payload.citations || []).forEach(c => {
+            const div = document.createElement('div');
+            div.className = 'citation';
+            const score = typeof c.score === 'number' ? c.score.toFixed(4) : '-';
+            div.innerHTML = `<b>[${c.index}] ${escapeHtml(c.source)}#${c.chunkIndex}</b> · score=${score}` +
+                `<div class="text">${escapeHtml(c.text || '')}</div>`;
+            citationsEl.appendChild(div);
+        });
+    }
+
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, m => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[m]));
+    }
+
+    let startAt = 0;
+
+    async function ask(question) {
+        if (controller) controller.abort();
+        controller = new AbortController();
+        startAt = performance.now();
+
+        answerEl.textContent = '';
+        citationsEl.innerHTML = '';
+        logEl.innerHTML = '';
+        setStatus('连接中…');
+        sendBtn.disabled = true;
+
+        let finished = false;
+        let answer = '';
+        let cursor = document.createElement('span');
+        cursor.className = 'cursor';
+        answerEl.appendChild(cursor);
+
+        try {
+            const resp = await fetch('/api/ask/stream?q=' + encodeURIComponent(question), {
+                headers: { 'Accept': 'text/event-stream' },
+                signal: controller.signal
+            });
+
+            if (!resp.ok) {
+                const body = await resp.json().catch(() => ({}));
+                throw new Error(body.error || `请求失败：HTTP ${resp.status}`);
+            }
+
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder('utf-8');
+            let buffer = '';
+
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+                let idx;
+                while ((idx = buffer.indexOf('\n\n')) >= 0) {
+                    const rawEvent = buffer.slice(0, idx);
+                    buffer = buffer.slice(idx + 2);
+                    if (!rawEvent.trim()) continue;
+
+                    let eventName = 'message';
+                    const dataLines = [];
+                    rawEvent.split('\n').forEach(line => {
+                        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+                    });
+                    if (!dataLines.length) continue;
+
+                    const dataText = dataLines.join('\n');
+                    logEvent(eventName, dataText);
+                    let payload;
+                    try { payload = JSON.parse(dataText); } catch { continue; }
+
+                    if (eventName === 'citations') {
+                        renderCitations(payload);
+                        setStatus(`正在生成… 命中 ${payload.hitCount} 个片段`);
+                    } else if (eventName === 'delta') {
+                        answer += payload.content || '';
+                        cursor.remove();
+                        answerEl.textContent = answer;
+                        answerEl.appendChild(cursor);
+                    } else if (eventName === 'done') {
+                        answer = payload.answer || answer;
+                        cursor.remove();
+                        answerEl.textContent = answer;
+                        finished = true;
+                        setStatus('完成', 'ok');
+                    } else if (eventName === 'refusal') {
+                        cursor.remove();
+                        answerEl.textContent = payload.answer || '资料中未找到相关信息。';
+                        finished = true;
+                        setStatus('空召回拒答（未调用模型）', 'warn');
+                    } else if (eventName === 'failed') {
+                        cursor.remove();
+                        setStatus(payload.error || '生成失败', 'err');
+                        finished = true;
+                    }
+                }
+            }
+
+            if (!finished) {
+                cursor.remove();
+                setStatus('连接已结束', 'warn');
+            }
+        } catch (e) {
+            cursor.remove();
+            if (e.name === 'AbortError') {
+                setStatus('已取消');
+            } else {
+                setStatus(e.message || '请求失败', 'err');
+            }
+        } finally {
+            sendBtn.disabled = false;
+        }
+    }
+
+    form.addEventListener('submit', e => {
+        e.preventDefault();
+        const q = input.value.trim();
+        if (!q) {
+            setStatus('请输入问题', 'err');
+            return;
+        }
+        ask(q);
+    });
+
+    document.querySelectorAll('.presets button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            input.value = btn.dataset.q;
+            ask(btn.dataset.q);
+        });
+    });
+</script>
+</body>
+</html>

@@ -1,13 +1,18 @@
 package com.example.ragdemo.api;
 
 import com.example.ragdemo.api.dto.AskResponse;
+import com.example.ragdemo.api.dto.RagStreamEvent;
 import com.example.ragdemo.service.IngestService;
 import com.example.ragdemo.service.RagService;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.util.Map;
@@ -39,5 +44,22 @@ public class RagController {
             throw new IllegalArgumentException("参数 q 不能为空");
         }
         return ragService.ask(question.trim());
+    }
+
+    /** 流式提问（SSE）：事件 citations → delta* → done / refusal / failed */
+    @GetMapping(value = "/ask/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE + ";charset=UTF-8")
+    public Flux<ServerSentEvent<RagStreamEvent>> askStream(
+            @RequestParam("q") String question,
+            HttpServletResponse response) {
+        if (question == null || question.isBlank()) {
+            throw new IllegalArgumentException("参数 q 不能为空");
+        }
+        // Spring 的 SseEmitter 会把 Content-Type 写成不带 charset 的 text/event-stream，
+        // 某些客户端（如 IDEA HTTP Client）会按 ISO-8859-1 解码导致中文乱码
+        response.setCharacterEncoding("UTF-8");
+        return ragService.streamAsk(question.trim())
+                .map(event -> ServerSentEvent.builder(event)
+                        .event(event.eventName())
+                        .build());
     }
 }
