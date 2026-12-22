@@ -36,8 +36,8 @@ com.alibaba.cloud.ai:spring-ai-alibaba-dashscope <!-- DashScopeApi，否则 Embe
 ## 四、代码结构约定
 
 ```
-config/   RagConfig(Bean) + RagProperties(record 绑定 rag.*)
-service/  IngestService(建库) / RagService(问答)
+config/   RagConfig(VectorStore / RetrievalAugmentationAdvisor / ChatClient Bean) + RagProperties(record 绑定 rag.*)
+service/  IngestService(建库) / RagService(问答) / EmptyRetrievalException
 api/      RagController + GlobalExceptionHandler + dto/
 ```
 
@@ -45,6 +45,9 @@ api/      RagController + GlobalExceptionHandler + dto/
 - **API Key 只能来自环境变量 `DASHSCOPE_API_KEY`**，yml 里写 `${DASHSCOPE_API_KEY:}`，禁止硬编码。
 - 检索结果必须带 `source` + `chunk_index` 元数据，回答必须能溯源。
 - 召回为空时**直接拒答**，不调用模型（省钱且防幻觉）。
+- **问答主链路统一走 `RetrievalAugmentationAdvisor`**（2026-12-22 起）：`RagConfig` 组装 `VectorStoreDocumentRetriever`（`topK` / `similarityThreshold` 取 `RagProperties`）+ `ContextualQueryAugmenter` + 自定义 fail-fast `QueryAugmenter`；`RagService` 只依赖 `ChatClient`，不要重新手写「检索 → 拼提示词」。
+- **空召回拒答必须用自定义 `QueryAugmenter` 抛 `EmptyRetrievalException`**：内置 `ContextualQueryAugmenter.allowEmptyContext(false)` 在空文档时仍会调用模型（只是换一段拒答提示词），满足不了本项目的「不调模型」约束。
+- 引用不再二次检索：从 `ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT)` 取本次召回的 `List<Document>`，按顺序生成 `Citation`；`ChatClientResponse` 由 `chatClient.prompt()...call().chatClientResponse()` 获取。
 
 ## 五、接口调试约定
 
@@ -54,5 +57,5 @@ api/      RagController + GlobalExceptionHandler + dto/
 
 ## 六、当前状态与下一步
 
-已完成：建库链路、问答链路、向量落盘/加载、异常中文化（含 400 参数校验）、IDEA HTTP 调试文件。
+已完成：建库链路、问答链路、向量落盘/加载、异常中文化（含 400 参数校验）、IDEA HTTP 调试文件、问答主链路改用 `RetrievalAugmentationAdvisor`（含空召回 fail-fast 单测与实机接口验证）。
 未完成：流式输出、多轮对话、pgvector、混合检索、评测集。

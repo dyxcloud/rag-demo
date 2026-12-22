@@ -9,8 +9,12 @@
   文档 → Tika 读取 → 按 token 切片 → Embedding 向量化 → 存入向量库 → 落盘 JSON
 
 问答（在线，每次请求）
-  问题 → 向量化 → 相似度检索 TopK → 拼进提示词 → 调用大模型 → 带引用出处返回
+  问题 → VectorStoreDocumentRetriever 检索 TopK
+       → RetrievalAugmentationAdvisor 拼参考资料提示词
+       → ChatClient 调用大模型 → 带引用出处返回
 ```
+
+问答链路现在由 Spring AI 的 `RetrievalAugmentationAdvisor` 编排：`RagConfig` 提供 advisor Bean，`RagService` 只调用 `ChatClient`，并从 `ChatClientResponse.context()` 读取本次命中的文档生成引用。
 
 ## 目录结构
 
@@ -18,11 +22,12 @@
 src/main/java/com/example/ragdemo/
 ├── RagDemoApplication.java        启动类
 ├── config/
-│   ├── RagConfig.java             向量库 / ChatClient 两个 Bean
+│   ├── RagConfig.java             向量库 / RAG Advisor / ChatClient 三个 Bean
 │   └── RagProperties.java         绑定 application.yml 的 rag.* 配置
 ├── service/
 │   ├── IngestService.java         建库：读取 → 切片 → 向量化 → 落盘
-│   └── RagService.java            问答：检索 → 拼上下文 → 生成 → 返回引用
+│   ├── RagService.java            问答：调增强后的 ChatClient → 取召回文档 → 返回引用
+│   └── EmptyRetrievalException.java 空召回信号：直接拒答，不调用模型
 └── api/
     ├── RagController.java         POST /api/index、GET /api/ask
     ├── GlobalExceptionHandler.java 把 Key 错误翻译成人话
@@ -111,7 +116,14 @@ curl "http://localhost:8080/api/ask?q=年假有几天"
 }
 ```
 
-### 3) 验证「会拒答」
+### 3) 问答链路由谁编排
+
+- `RagConfig#retrievalAugmentationAdvisor` 把 `VectorStoreDocumentRetriever`（使用 `rag.top-k` 与 `rag.similarity-threshold`）、`ContextualQueryAugmenter` 和自定义 `QueryAugmenter` 串成一条 Advisor 链，再挂到 `ChatClient` 的默认 advisor 上。
+- `RagService` 不再自己调用向量库、也不手拼参考资料，只执行 `chatClient.prompt().system(...).user(question).call().chatClientResponse()`。
+- Spring AI 内置的 `ContextualQueryAugmenter.allowEmptyContext(false)` 在空召回时仍会调用模型（只是换成拒答提示词）。本项目要求「空召回不调模型」，所以自定义 `QueryAugmenter` 在召回为空时抛 `EmptyRetrievalException`，由 `RagService` 捕获并返回 `hitCount=0`。
+- 命中文档直接从 `ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT)` 取，按顺序生成 `citations`，不再二次检索，避免两次结果不一致。
+
+### 4) 验证「会拒答」
 
 ```powershell
 curl "http://localhost:8080/api/ask?q=公司的股票代码是多少"
@@ -143,8 +155,7 @@ curl "http://localhost:8080/api/ask?q=公司的股票代码是多少"
 
 ## 下一步练习（建议顺序）
 
-1. 把 `RagService` 改成用 `RetrievalAugmentationAdvisor`，对比代码量与可读性
-2. 加流式输出（`/api/ask/stream`，SSE）
-3. 加多轮对话（`ChatMemory`），并观察「指代消解」问题
-4. 换 pgvector，把向量真正存进数据库
-5. 造 20 条「问题 + 标准答案 + 应命中的文档」评测集，算 Recall@4 与引用支撑率
+1. 加流式输出（`/api/ask/stream`，SSE）
+2. 加多轮对话（`ChatMemory`），并观察「指代消解」问题
+3. 换 pgvector，把向量真正存进数据库
+4. 造 20 条「问题 + 标准答案 + 应命中的文档」评测集，算 Recall@4 与引用支撑率

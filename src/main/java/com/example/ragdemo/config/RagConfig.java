@@ -1,23 +1,44 @@
 package com.example.ragdemo.config;
 
+import com.example.ragdemo.service.EmptyRetrievalException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.prompt.PromptTemplate;
+import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
+import org.springframework.ai.rag.generation.augmentation.ContextualQueryAugmenter;
+import org.springframework.ai.rag.generation.augmentation.QueryAugmenter;
+import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.List;
 
 /**
- * RAG 的两块基础设施：向量库 与 ChatClient。
+ * RAG 的基础设施：向量库、RetrievalAugmentationAdvisor 与装配好 Advisor 的 ChatClient。
  */
 @Configuration
 public class RagConfig {
 
     private static final Logger log = LoggerFactory.getLogger(RagConfig.class);
+
+    /**
+     * Advisor 负责改写后的用户消息模板：{context} 是带编号与来源的命中片段，{query} 是原始问题。
+     * 约束模型行为的规则仍放在 rag.system-prompt 中，由 RagService 作为 system 消息传入。
+     */
+    private static final String AUGMENTED_QUERY_TEMPLATE = """
+            【参考资料】
+            {context}
+
+            【用户问题】
+            {query}
+            """;
 
     /**
      * SimpleVectorStore 是内存向量库，适合 demo。
@@ -37,8 +58,56 @@ public class RagConfig {
         return store;
     }
 
+    /**
+     * 用 RetrievalAugmentationAdvisor 承载 RAG 的在线链路：
+     * 用户问题 → 向量检索 → 命中片段编号/格式化 → 拼装最终用户消息 → 调用模型。
+     *
+     * <p>召回为空时，自定义 QueryAugmenter 会在调用模型之前抛异常，保留“空召回直接拒答、
+     * 不浪费一次大模型调用”的约定；RagService 捕获异常后返回统一的拒答响应。</p>
+     */
     @Bean
-    public ChatClient chatClient(ChatClient.Builder builder) {
-        return builder.build();
+    public RetrievalAugmentationAdvisor retrievalAugmentationAdvisor(VectorStore vectorStore, RagProperties props) {
+        VectorStoreDocumentRetriever retriever = VectorStoreDocumentRetriever.builder()
+                .vectorStore(vectorStore)
+                .topK(props.topK())
+                .similarityThreshold(props.similarityThreshold())
+                .build();
+
+        QueryAugmenter contextualAugmenter = ContextualQueryAugmenter.builder()
+                .promptTemplate(new PromptTemplate(AUGMENTED_QUERY_TEMPLATE))
+                .documentFormatter(RagConfig::formatDocuments)
+                .allowEmptyContext(false)
+                .build();
+
+        QueryAugmenter failFastOnEmpty = (query, documents) -> {
+            if (documents == null || documents.isEmpty()) {
+                throw new EmptyRetrievalException();
+            }
+            return contextualAugmenter.augment(query, documents);
+        };
+
+        return RetrievalAugmentationAdvisor.builder()
+                .documentRetriever(retriever)
+                .queryAugmenter(failFastOnEmpty)
+                .build();
+    }
+
+    @Bean
+    public ChatClient chatClient(ChatClient.Builder builder, RetrievalAugmentationAdvisor retrievalAugmentationAdvisor) {
+        return builder.defaultAdvisors(retrievalAugmentationAdvisor).build();
+    }
+
+    /**
+     * 给每个命中片段加上 [1] [2] 编号与来源文件名，模型回答时才能按编号引用。
+     */
+    static String formatDocuments(List<Document> documents) {
+        StringBuilder context = new StringBuilder();
+        for (int i = 0; i < documents.size(); i++) {
+            Document document = documents.get(i);
+            context.append('[').append(i + 1).append("] 来源：")
+                    .append(document.getMetadata().get("source"))
+                    .append('\n').append(document.getText()).append("\n\n");
+        }
+        return context.toString();
     }
 }

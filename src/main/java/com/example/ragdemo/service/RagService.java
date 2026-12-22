@@ -6,87 +6,99 @@ import com.example.ragdemo.config.RagProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.vectorstore.SearchRequest;
-import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 问答（在线阶段）：检索 → 拼上下文 → 调模型 → 带出处返回。
+ * 问答（在线阶段）：把问题交给装配了 RetrievalAugmentationAdvisor 的 ChatClient，
+ * 再把本次命中的片段整理成引用一起返回。
  *
- * <p>这里刻意手写检索与提示词拼装，而不是用 RetrievalAugmentationAdvisor 一把梭，
- * 因为新手最需要看清 RAG 每一步到底发生了什么。等看懂后再换 Advisor 只需几行。</p>
+ * <p>检索与上下文拼装由 Advisor 自动完成；命中片段可以从 ChatClientResponse 的
+ * context（键 {@link RetrievalAugmentationAdvisor#DOCUMENT_CONTEXT}）中取出，
+ * 用于构造接口返回的 citations。</p>
  */
 @Service
 public class RagService {
 
     private static final Logger log = LoggerFactory.getLogger(RagService.class);
 
-    private static final String USER_TEMPLATE = """
-            【参考资料】
-            %s
+    private static final String NO_RESULT_ANSWER = "资料中未找到相关信息。";
 
-            【用户问题】
-            %s
-            """;
-
-    private final SimpleVectorStore vectorStore;
     private final ChatClient chatClient;
     private final RagProperties props;
 
-    public RagService(SimpleVectorStore vectorStore, ChatClient chatClient, RagProperties props) {
-        this.vectorStore = vectorStore;
+    public RagService(ChatClient chatClient, RagProperties props) {
         this.chatClient = chatClient;
         this.props = props;
     }
 
     public AskResponse ask(String question) {
-        // 1) 检索：把问题也转成向量，在向量库里找最相近的片段
-        List<Document> docs = vectorStore.similaritySearch(SearchRequest.builder()
-                .query(question)
-                .topK(props.topK())
-                .similarityThreshold(props.similarityThreshold())
-                .build());
-
-        if (docs.isEmpty()) {
-            // 2) 没检索到就直接拒答，不浪费一次模型调用，也避免模型瞎编
+        ChatClientResponse response;
+        try {
+            // 检索 → 上下文增强 → 调用模型，全部由 ChatClient 上默认挂载的 Advisor 完成
+            response = chatClient.prompt()
+                    .system(props.systemPrompt())
+                    .user(question)
+                    .call()
+                    .chatClientResponse();
+        } catch (EmptyRetrievalException ex) {
+            // 召回为空：Advisor 在调用模型之前抛异常，这里直接拒答
             log.debug("问题 [{}] 未检索到任何片段，直接拒答", question);
-            return new AskResponse("资料中未找到相关信息。", List.of(), 0);
+            return new AskResponse(NO_RESULT_ANSWER, List.of(), 0);
+        }
+
+        List<Document> docs = retrievedDocuments(response);
+        if (docs.isEmpty()) {
+            log.warn("问题 [{}] 的问答链路未带回命中文档，直接拒答", question);
+            return new AskResponse(NO_RESULT_ANSWER, List.of(), 0);
         }
 
         log.debug("问题 [{}] 命中 {} 个片段：{}", question, docs.size(),
                 docs.stream().map(d -> d.getMetadata().get("source") + "#" + d.getMetadata().get("chunk_index")).toList());
 
-        // 3) 拼上下文：给每段编号，方便模型用 [1] [2] 引用
-        StringBuilder ctx = new StringBuilder();
-        for (int i = 0; i < docs.size(); i++) {
-            Document d = docs.get(i);
-            ctx.append('[').append(i + 1).append("] 来源：")
-                    .append(d.getMetadata().get("source"))
-                    .append('\n').append(d.getText()).append("\n\n");
+        String answer = answerOf(response);
+        List<Citation> citations = buildCitations(docs);
+        return new AskResponse(answer, citations, citations.size());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Document> retrievedDocuments(ChatClientResponse response) {
+        Object documents = response.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT);
+        if (documents instanceof List<?> list) {
+            return (List<Document>) list;
         }
+        return List.of();
+    }
 
-        // 4) 生成：system 约束行为，user 带资料和问题
-        String answer = chatClient.prompt()
-                .system(props.systemPrompt())
-                .user(USER_TEMPLATE.formatted(ctx, question))
-                .call()
-                .content();
+    private static String answerOf(ChatClientResponse response) {
+        ChatResponse chatResponse = response.chatResponse();
+        if (chatResponse == null || chatResponse.getResult() == null) {
+            return null;
+        }
+        return chatResponse.getResult().getOutput().getText();
+    }
 
-        // 5) 把命中的片段一并返回，前端可以展开看“模型到底看了什么”
-        List<Citation> citations = new ArrayList<>();
+    /**
+     * 把命中的片段整理成接口引用；顺序与 Advisor 拼进 {context} 的 [1] [2] 编号一致。
+     */
+    private static List<Citation> buildCitations(List<Document> docs) {
+        List<Citation> citations = new ArrayList<>(docs.size());
         for (int i = 0; i < docs.size(); i++) {
             Document d = docs.get(i);
+            Object chunkIndex = d.getMetadata().get("chunk_index");
             citations.add(new Citation(
                     i + 1,
                     String.valueOf(d.getMetadata().get("source")),
-                    d.getMetadata().get("chunk_index") == null ? -1 : ((Number) d.getMetadata().get("chunk_index")).intValue(),
+                    chunkIndex instanceof Number number ? number.intValue() : -1,
                     d.getScore() == null ? 0.0 : d.getScore(),
                     d.getText()));
         }
-        return new AskResponse(answer, citations, citations.size());
+        return citations;
     }
 }

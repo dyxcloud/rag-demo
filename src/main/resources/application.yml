@@ -23,7 +23,7 @@ rag:
   # 每次检索召回多少个切片
   top-k: 4
   # 相似度低于该值的切片直接丢弃（0~1，越大越严格）
-  similarity-threshold: 0.55
+  similarity-threshold: 0.45
   # 切片大小（token 数）与重叠量
   chunk-size: 400
   chunk-overlap: 50
