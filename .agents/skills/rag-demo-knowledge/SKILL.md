@@ -52,9 +52,9 @@ ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT);
 ## DashScope 配置键
 
 - 全局：`spring.ai.dashscope.api-key`、`spring.ai.dashscope.base-url`
-- Chat：`spring.ai.dashscope.chat.options.{model,temperature,max-tokens,...}`
-- Embedding：`spring.ai.dashscope.embedding.options.{model,dimensions,text-type}`，默认模型 `text-embedding-v3`
-- **text-embedding-v3 单次最多 10 条文本**，批量入库要按 10 分批（IngestService.EMBED_BATCH_SIZE）
+- Chat：`spring.ai.dashscope.chat.options.{model,temperature,max-tokens,...}`；当前 `qwen3.7-flash` 已在 `DashScopeChatEndpoints.MULTIMODAL_MODELS` 白名单里，会自动走 multimodal-generation 端点，**不要再写 `multi-model: true`**（只有白名单外的模型如 `qwen4-35b-a3b` 才需要）
+- Embedding：`spring.ai.dashscope.embedding.{model,dimensions,text-type}` —— **没有 `options` 这一层！** 之前写成 `embedding.options.model` 不会绑定、静默使用默认 `text-embedding-v3`（2026-12-24 修正）
+- 当前 Embedding：`qwen3.7-text-embedding-flash`，支持 256/512/768/1024 维（默认 1024）；单次最多 20 条文本，项目仍按 10 条分批（`IngestService.EMBED_BATCH_SIZE`）
 
 ## 多语料解析（M3-A）
 
@@ -66,7 +66,16 @@ ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT);
 - POI 由 Tika 传递引入，但 pom 显式声明 `poi-ooxml:5.5.1`，避免 Tika 升级顶掉直接调用的 API。
 - **TOC 坑**：`erpx.md` 的 `[TOC]` 后面跟的是 NBSP（`\u00a0`），`trim()/strip()` 去不掉；解析前先把 `\u00a0` 替换为普通空格。
 - **source 相对路径**：`classpath*:` 下 Resource description 是 URL，用 `resource.getURL().getPath()` 截取 `/docs/` 之后并用 `UriUtils.decode` 还原中文；否则只剩文件名、重名文件分不清。
-- 实测全量语料（2026-12-24）：raw 18,377 篇 → 19,712 切片；其中 `Y客户问题记录.xlsx` 13,682 行 → 14,116 片、`研发工单.xlsx` 4,595 行 → 4,617 片、业务文档约 890 片。**全量建库会触发大量 Embedding 调用，首次调试先缩小 `docs-location` 范围（如 `classpath*:docs/业务文档/**`）**。
+- 历史实测（2026-12-24 全量 docs 未裁剪时）：raw 18,377 篇 → 19,712 切片（`Y客户问题记录.xlsx` 13,682 行、`研发工单.xlsx` 4,595 行占绝大多数）。当前终版语料已裁剪为 16 文件约 1.07MB（`Y客户问题记录.xlsx` 671 行、`研发工单.xlsx` 492 行、`平台同步物流特性表.xlsx` 88 行），切片数请以 `/api/index` 日志为准。
+
+## 评测（M4）
+
+- 题库 `eval/questions.json`；跑分 `mvn -B test -Dtest=RagEvalRunner`（类名不带 Test，默认 `mvn test` 不执行；可加 `-Deval.note="..."`）。
+- 每次运行：控制台逐题 + 汇总；追加一行到 `test-result.md`；覆盖 `test-result-detail.md`（最近一次逐题明细）。
+- 改 `rag.top-k` / `rag.similarity-threshold` 直接重跑；改 `chunk-*` 或 embedding 模型必须先 `POST /api/index` 重建。
+- 换 embedding 模型后旧阈值（如 0.45）作废，需重新扫描；`data/vector-store.json` 与当前模型必须一致，否则评测结果无意义。
+- 判分口径：`mustInclude` 每组同义关键词命中即算该点命中；匹配前统一归一化（去空白/标点/Markdown 符号、全半角）；拒答命中「未找到/未提及/无法确认…」等话术或 `hitCount=0`。
+- 演示页 `static/stream.html` 顶部调试面板调用 `GET /api/status`（模型、chunkCount=vector-store.json 顶层 key 数、rag 参数、indexing），并提供手动 `POST /api/index` 按钮（确认弹窗 + 建库中禁用）；`IngestService.isIndexing()` 用 `AtomicBoolean` 维护。
 
 ## 调参优先级
 

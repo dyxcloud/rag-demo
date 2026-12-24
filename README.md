@@ -30,13 +30,17 @@ src/main/java/com/example/ragdemo/
 │   ├── RagService.java            问答：同步 ask + 流式 streamAsk
 │   └── EmptyRetrievalException.java 空召回信号：直接拒答，不调用模型
 └── api/
-    ├── RagController.java         POST /api/index、GET /api/ask、GET /api/ask/stream
+    ├── RagController.java         POST /api/index、GET /api/status、GET /api/ask、GET /api/ask/stream
     ├── GlobalExceptionHandler.java 把 Key 错误翻译成人话
     └── dto/                       AskResponse、Citation、RagStreamEvent
 docs/                              外置知识库语料（不进 jar；支持 md/xlsx/docx/pdf/html，图片与 .gz 跳过）
+eval/questions.json                评测题库（28 题：20 事实 + 2 综合 + 6 拒答负例）
+test-result.md                     评测汇总表（每跑一次追加一行：参数 + 指标）
+test-result-detail.md              最近一次评测的逐题明细（自动覆盖）
+src/test/java/com/example/ragdemo/eval/RagEvalRunner.java  评测入口（默认 mvn test 不跑）
 src/main/resources/
 ├── application.yml                配置（模型、TopK、阈值、切片大小、流式超时…）
-└── static/stream.html             SSE 流式演示页
+└── static/stream.html             SSE 流式演示页 + 调试信息面板（模型/分片数/参数 + 手动重建索引按钮）
 http/                              IDEA HTTP Client 调试文件（见 http/README.md）
 ├── index.http                     建库 / 重建索引
 ├── ask.http                       8 个同步问答用例（含拒答验证、参数校验）
@@ -65,7 +69,7 @@ http/                              IDEA HTTP Client 调试文件（见 http/READ
 
 1. **JDK 21+**（本机是 25，可用）
 2. **阿里云百炼 API Key**：登录 <https://bailian.console.aliyun.com/> → 右上角「API-KEY」→ 创建。
-   新账号通常有免费额度，`qwen-plus` 与 `text-embedding-v3` 都在免费额度内。
+   当前选用百炼低价模型：对话 `qwen3.7-flash`、向量 `qwen3.7-text-embedding-flash`（新账号免费额度、单价以百炼控制台为准）。
 3. **设置环境变量**（不要写进代码，也不要提交到 Git）：
 
 ```powershell
@@ -163,7 +167,9 @@ data: {"answer":"拼接后的完整回答……"}
 - `rag.stream-timeout` 控制相邻两个事件的最大等待时间，超时后发 `failed` 收尾。
 - 实现上复用同一个 `RetrievalAugmentationAdvisor`：`ChatClient...stream().chatClientResponse()` 的每个 chunk 都带着本次召回的 context，第一个 chunk 到达时先发 `citations`，后续文本作为 `delta` 推送。
 - 响应头显式带 `Content-Type: text/event-stream;charset=UTF-8`（`RagController` 里 `response.setCharacterEncoding("UTF-8")`），否则 IDEA HTTP Client 等客户端会按 ISO-8859-1 解码中文导致乱码。
-- 想直观看到逐字输出效果：启动后打开 <http://localhost:8080/stream.html>（`src/main/resources/static/stream.html`），页面用 `fetch` + `ReadableStream` 解析 SSE 并实时渲染，同时显示每个事件的到达时间线。
+- 想直观看到逐字输出效果：启动后打开 <http://localhost:8080/>（自动跳到 `/stream.html`，也可直接访问 `/stream.html`，页面文件 `src/main/resources/static/stream.html`），页面用 `fetch` + `ReadableStream` 解析 SSE 并实时渲染，同时显示每个事件的到达时间线。
+- 页面顶部「调试信息」卡片调用 `GET /api/status`，展示：对话模型 / 向量模型（维度）、当前向量库切片数、`top-k`、`similarity-threshold`、`chunk-size`、`chunk-overlap`、建库状态、`docs-location`、`store-path`；「手动重建索引」按钮等价于 `POST /api/index`（会调用 Embedding、消耗额度，点击前有确认弹窗；建库中按钮禁用，完成后自动刷新切片数）。
+  - 命令行查看：`curl http://localhost:8080/api/status`
 
 ### 5) 验证「会拒答」
 
@@ -187,10 +193,27 @@ curl "http://localhost:8080/api/ask?q=公司的股票代码是多少"
 
 调参口诀：**先看召回对不对，再看回答好不好。** 回答错了，九成是召回没捞到正确片段。
 
+## 评测（M4：题库 + 自动跑分）
+
+- 题库：`eval/questions.json`，当前 28 题（20 个单点事实 + 2 个跨段综合 `hard` + 4 个近邻负例 + 2 个远距负例），每题带 `expectedSources` 与 `mustInclude` 事实关键词组。
+- 跑一次（真实调用 LLM，会产生费用；在项目根目录执行）：
+
+```powershell
+mvn -B test -Dtest=RagEvalRunner
+# 可选：给本次实验加备注，写进 test-result.md 的备注列
+mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
+```
+
+- 调参对比步骤：改 `application.yml` 的 `rag.top-k` / `rag.similarity-threshold` → 重跑上面的命令；`test-result.md` 会自动追加一行「参数 + 指标」，`test-result-detail.md` 保留最近一次逐题明细（哪一个题没命中、回答摘要都能看到）。
+- 改动 `chunk-size` / `chunk-overlap` / embedding 模型后：**先重建索引**（启动应用执行 `POST /api/index`，或重启后调一次），再跑评测；否则向量库还是旧的。
+- 指标口径（完整定义见 `test-result.md`）：检索命中率、要点覆盖率、答对率、引用支撑率、拒答正确率、误拒率、平均耗时。
+- 说明：28 题规模只能发现明显退化，不能用来宣称「提升了 5%」这种小差异（20 题级样本的置信区间约 ±13%）；后续从真实工单问法里往题库里加题。
+
 ## 换模型时的坑
 
-- `spring.ai.dashscope.chat.options.multi-model: true`：当前使用的 `qwen4-35b-a3b` 是多模态输入模型，但 Spring AI Alibaba 2.1.0.1 的内置白名单还没收录它，不设置时会被路由到 `text-generation` 端点，DashScope 返回 `400 InvalidParameter: url error, please check url`。强制走 `multimodal-generation` 后即可正常调用；换回 `qwen-plus` 等纯文本模型如果报端点错误，再去掉这一项。
-- 换 embedding 模型后必须重建索引：`POST /api/index` 会先清空旧向量再写入，避免新旧模型向量混在一起或重复引用。
+- **Embedding 配置没有 `options` 这一层**：正确写法是 `spring.ai.dashscope.embedding.model` / `.dimensions`。写成 `embedding.options.model` 不会报错但不会绑定，实际一直在用默认 `text-embedding-v3`（2026-12-24 发现并修正）。
+- 当前 `qwen3.7-flash` 已在 `DashScopeChatEndpoints.MULTIMODAL_MODELS` 白名单里，自动走 `multimodal-generation` 端点，**不需要** `multi-model: true`。此前的 `qwen4-35b-a3b` 不在白名单，才需要 `spring.ai.dashscope.chat.options.multi-model: true` 强制路由（否则报 `400 InvalidParameter: url error`）。
+- 换 embedding 模型后必须重建索引：`POST /api/index` 会先清空旧向量再写入，避免新旧模型向量混在一起或重复引用；同时旧阈值（如 0.45）不一定适用于新模型的分数分布，要重新扫。
 - 模型名写错、余额不足、免费额度用尽等都会返回 HTTP 400/403，日志里现在会带出 DashScope 的响应体，先看 `request_id` 和 `message`。
 
 ## 已知限制（这是 demo，不是生产）
@@ -199,11 +222,25 @@ curl "http://localhost:8080/api/ask?q=公司的股票代码是多少"
 - 只有向量检索，没有关键词检索 → 生产用 **BM25 + 向量混合检索 + RRF 融合**
 - 切片按固定 token 数，不看文档结构 → 可改为按标题层级切
 - 没有多轮对话、没有鉴权
-- 没有评测集，无法量化「改完到底变好没有」
+- 评测 v1 是「关键词组 + 拒答话术」自动判分，没有引入 LLM 裁判；开放题/同义表达覆盖有限，也没有人工抽检一致率数据
+
+## 学习进度（2026-12-24）
+
+| 阶段 | 状态 | 说明 |
+|---|---|---|
+| M1 基础框架与调用链路 | 已完成 | DashScope Chat / Embedding 调通，400 参数校验与异常中文化 |
+| M2 基础 RAG 链路 | 已完成 | 建库、检索、引用、空召回拒答、SSE 流式 |
+| M3-A 多语料解析 | **已完成** | md/Excel(POI)/docx/pdf/html(Tika) 三解析器；外置 `docs/` 16 文件 1.07MB（终版语料）；单测 + 实机验证 |
+| M3-B 分块策略对比 | 待做 | 固定 token vs 工单行级 vs 按标题结构切（需先跑评测基线） |
+| M3-C TopK / 阈值调参 | 待做 | 用 `RagEvalRunner` 跑 `top-k × similarity-threshold` 矩阵 |
+| M3-D 重排 | 待做 | 大召回 + rerank 对比效果、延迟、成本 |
+| M4 最小评测集 | **基础设施已完成** | 28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表；**基线待用户重建索引后手动跑** |
+| M5 增强检索与工程化 | 部分完成 | SSE 已实现；pgvector / 增量 / 混合检索 / 多轮待做 |
 
 ## 下一步练习（建议顺序，与 `.agents/PROJECT_PLAN.md` 的 M 路线对齐）
 
-1. **M3 关键环节实验**：多语料解析（补 xlsx/csv 工单、docx、PDF 样例）→ 分块策略对比 → TopK / 阈值调参
-2. **M4 评测集**：造 40 题（30 题有答案 + 10 题无答案），算 Recall@5、引用支撑率、拒答准确率、延迟与 Token 成本；后续每次改动都用它量化
-3. **M3 重排**：大召回 + rerank，对比效果、延迟与成本
-4. **M5 增强检索与工程化**：pgvector 持久化（含元数据过滤）→ 异步入库 / 去重 / 增量更新与删除 → 混合检索（BM25 + 向量 + RRF）→ 多轮对话（重点观察指代消解 / 查询改写）→ 其余工程化项
+1. **跑 M4 基线**：重启应用后 `POST /api/index` 重建索引（换模型+换语料必须重建）→ `mvn -B test -Dtest=RagEvalRunner` → 记下 `test-result.md` 第一行
+2. **M3-C TopK / 阈值调参**：固定分块方案，改 `rag.top-k` / `rag.similarity-threshold` 反复跑评测，看命中率、答对率、拒答正确率、误拒率的拉扯
+3. **M3-B 分块策略对比**：改 `chunk-size` / `chunk-overlap`（或后续加分块策略）→ 重建索引 → 再跑评测，每次改一个变量
+4. **M3-D 重排**：大召回 + rerank，对比效果、延迟与成本
+5. **M5 增强检索与工程化**：pgvector 持久化（含元数据过滤）→ 异步入库 / 去重 / 增量更新与删除 → 混合检索（BM25 + 向量 + RRF）→ 多轮对话（重点观察指代消解 / 查询改写）→ 其余工程化项

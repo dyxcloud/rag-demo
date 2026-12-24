@@ -86,6 +86,7 @@
 
 - 问答主链路统一走 `RetrievalAugmentationAdvisor`；空召回拒答用自定义 `QueryAugmenter` 抛 `EmptyRetrievalException`，不调用模型。
 - 流式接口 `GET /api/ask/stream`，事件契约 `citations → delta* → done / refusal / failed`；响应必须 UTF-8。
-- 多模态模型（如 `qwen4-35b-a3b`）需 `spring.ai.dashscope.chat.options.multi-model=true` 走 multimodal 端点。
+- 当前模型：LLM `qwen3.7-flash`、Embedding `qwen3.7-text-embedding-flash`（1024 维）。**Embedding 配置键没有 `options` 层**：是 `spring.ai.dashscope.embedding.model` / `.dimensions`（写成 `embedding.options.model` 会静默用默认 v3）。`qwen3.7-flash` 在多模态白名单内，无需 `multi-model`；仅白名单外模型（如 `qwen4-35b-a3b`）才加 `spring.ai.dashscope.chat.options.multi-model=true`。
+- 评测（M4）：题库 `eval/questions.json`，跑分 `mvn -B test -Dtest=RagEvalRunner`（类名不带 Test，默认 `mvn test` 不执行，避免误烧额度）；汇总追加 `test-result.md`，明细覆盖 `test-result-detail.md`。改 chunk/embedding 模型后先 `POST /api/index` 再评测。
 - 重建索引前先清空旧向量，避免重复切片/新旧 embedding 混杂。
 - 技术细节以 `AGENTS.md` 与 `.agents/skills/rag-demo-knowledge/SKILL.md` 为准，本节只做索引。

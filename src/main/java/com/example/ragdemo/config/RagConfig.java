@@ -10,6 +10,7 @@ import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
 import org.springframework.ai.rag.generation.augmentation.ContextualQueryAugmenter;
 import org.springframework.ai.rag.generation.augmentation.QueryAugmenter;
+import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
 import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -70,11 +71,22 @@ public class RagConfig {
      */
     @Bean
     public RetrievalAugmentationAdvisor retrievalAugmentationAdvisor(VectorStore vectorStore, RagProperties props) {
-        VectorStoreDocumentRetriever retriever = VectorStoreDocumentRetriever.builder()
+        VectorStoreDocumentRetriever vectorRetriever = VectorStoreDocumentRetriever.builder()
                 .vectorStore(vectorStore)
                 .topK(props.topK())
                 .similarityThreshold(props.similarityThreshold())
                 .build();
+
+        // 在检索器外面包一层日志：打印向量检索的输入 query，以及命中的片段来源与得分
+        DocumentRetriever retriever = query -> {
+            log.info("向量检索输入：query=[{}]（topK={}, similarityThreshold={}）",
+                    query.text(), props.topK(), props.similarityThreshold());
+            List<Document> hits = vectorRetriever.retrieve(query);
+            log.info("向量检索输出：命中 {} 个片段 -> {}", hits.size(),
+                    hits.stream().map(d -> d.getMetadata().get("source") + "#"
+                            + d.getMetadata().get("chunk_index") + "(score=" + d.getScore() + ")").toList());
+            return hits;
+        };
 
         QueryAugmenter contextualAugmenter = ContextualQueryAugmenter.builder()
                 .promptTemplate(new PromptTemplate(AUGMENTED_QUERY_TEMPLATE))
@@ -96,8 +108,10 @@ public class RagConfig {
     }
 
     @Bean
-    public ChatClient chatClient(ChatClient.Builder builder, RetrievalAugmentationAdvisor retrievalAugmentationAdvisor) {
-        return builder.defaultAdvisors(retrievalAugmentationAdvisor).build();
+    public ChatClient chatClient(ChatClient.Builder builder,
+                                 RetrievalAugmentationAdvisor retrievalAugmentationAdvisor,
+                                 LlmLoggingAdvisor llmLoggingAdvisor) {
+        return builder.defaultAdvisors(retrievalAugmentationAdvisor, llmLoggingAdvisor).build();
     }
 
     /**

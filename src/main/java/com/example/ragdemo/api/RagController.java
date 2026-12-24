@@ -2,9 +2,11 @@ package com.example.ragdemo.api;
 
 import com.example.ragdemo.api.dto.AskResponse;
 import com.example.ragdemo.api.dto.RagStreamEvent;
+import com.example.ragdemo.config.RagProperties;
 import com.example.ragdemo.service.IngestService;
 import com.example.ragdemo.service.RagService;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.core.env.Environment;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @RestController
@@ -23,10 +26,15 @@ public class RagController {
 
     private final IngestService ingestService;
     private final RagService ragService;
+    private final RagProperties props;
+    private final Environment environment;
 
-    public RagController(IngestService ingestService, RagService ragService) {
+    public RagController(IngestService ingestService, RagService ragService,
+                         RagProperties props, Environment environment) {
         this.ingestService = ingestService;
         this.ragService = ragService;
+        this.props = props;
+        this.environment = environment;
     }
 
     /** 建库/重建索引：curl -X POST http://localhost:8080/api/index */
@@ -34,6 +42,27 @@ public class RagController {
     public Map<String, Object> index() throws IOException {
         int chunks = ingestService.reindex();
         return Map.of("chunks", chunks);
+    }
+
+    /**
+     * 调试面板数据：模型名、切片总数、RAG 参数、是否正在建库。
+     * 字段顺序用 LinkedHashMap 固定，前端按 key 取值即可。
+     */
+    @GetMapping("/status")
+    public Map<String, Object> status() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("chatModel", environment.getProperty("spring.ai.dashscope.chat.options.model", "?"));
+        result.put("embeddingModel", environment.getProperty("spring.ai.dashscope.embedding.model", "?"));
+        result.put("embeddingDimensions", environment.getProperty("spring.ai.dashscope.embedding.dimensions", "-"));
+        result.put("chunkCount", ingestService.currentChunkCount());
+        result.put("indexing", ingestService.isIndexing());
+        result.put("topK", props.topK());
+        result.put("similarityThreshold", props.similarityThreshold());
+        result.put("chunkSize", props.chunkSize());
+        result.put("chunkOverlap", props.chunkOverlap());
+        result.put("docsLocation", props.docsLocation());
+        result.put("storePath", props.storePath());
+        return result;
     }
 
     /** 提问：curl "http://localhost:8080/api/ask?q=年假有几天" */

@@ -16,16 +16,18 @@ spring:
       api-key: ${DASHSCOPE_API_KEY:}
       chat:
         options:
-          model: qwen4-35b-a3b
+          # 百炼低成本文本模型：qwen3.7-flash 已收录于 Spring AI Alibaba 2.1.0.1 的多模态白名单，
+          # 会自动走 multimodal-generation 端点，无需再写 multi-model: true。
+          # （只有白名单未收录的模型才需要 multi-model: true 强制路由，例如之前的 qwen4-35b-a3b）
+          model: qwen3.7-flash
           temperature: 0.2
-          # qwen4-35b-a3b 是多模态输入模型，但 Spring AI Alibaba 2.1.0.1 的多模态白名单还没有它，
-          # 默认会路由到 text-generation 端点并报 400 url error，这里强制走 multimodal-generation。
-          # 换回纯文本模型（如 qwen-plus）时如果报端点错误，需要去掉这一行。
-          multi-model: true
       embedding:
-        options:
-          model: text-embedding-v4
-          dimensions: 1024
+        # 注意：Embedding 的配置项直接挂在 embedding 下，没有 options 这一层！
+        # （DashScopeEmbeddingProperties 的字段就是 model / dimensions；之前误写成
+        #  embedding.options.model 不会被绑定，实际一直在用默认的 text-embedding-v3）
+        # 价格低：qwen3.7-text-embedding-flash，1024 维（支持 256/512/768/1024），单次最多 20 条
+        model: qwen3.7-text-embedding-flash
+        dimensions: 1024
 
 rag:
   # 每次检索召回多少个切片

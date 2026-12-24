@@ -2,6 +2,8 @@ package com.example.ragdemo.service;
 
 import com.example.ragdemo.config.RagProperties;
 import com.example.ragdemo.service.parser.DocumentParser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
@@ -22,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 建库（离线阶段）：读取多语料文档 → 按扩展名分发解析器 → 切片 → 向量化 → 存入向量库。
@@ -36,12 +39,14 @@ public class IngestService {
 
     private static final Logger log = LoggerFactory.getLogger(IngestService.class);
 
-    /** DashScope text-embedding-v3 单次请求最多 10 条文本，分批提交更稳妥 */
+    /** qwen3.7-text-embedding-flash 单次请求最多 20 条文本；按 10 条分批更稳妥，也方便进度输出 */
     private static final int EMBED_BATCH_SIZE = 10;
 
     private final SimpleVectorStore vectorStore;
     private final RagProperties props;
     private final List<DocumentParser> parsers;
+    /** 当前是否正在重建索引：供 /api/status 展示、前端禁用按钮，避免重复触发 */
+    private final AtomicBoolean indexing = new AtomicBoolean(false);
 
     public IngestService(SimpleVectorStore vectorStore,
                          RagProperties props,
@@ -57,6 +62,37 @@ public class IngestService {
      * @return 本次写入的切片数量
      */
     public synchronized int reindex() throws IOException {
+        indexing.set(true);
+        try {
+            return doReindex();
+        } finally {
+            indexing.set(false);
+        }
+    }
+
+    public boolean isIndexing() {
+        return indexing.get();
+    }
+
+    /**
+     * 当前向量库里的切片条数：SimpleVectorStore 的 JSON 顶层就是 id -> 内容 的 map。
+     * 页面调试面板和评测会把这条数量和参数放在一起看，确认索引与配置是否对应。
+     */
+    public int currentChunkCount() {
+        File file = new File(props.storePath());
+        if (!file.exists() || file.length() == 0) {
+            return 0;
+        }
+        try {
+            JsonNode root = new ObjectMapper().readTree(file);
+            return root != null && root.isObject() ? root.size() : 0;
+        } catch (IOException ex) {
+            log.warn("统计向量库切片数失败：{}", ex.getMessage());
+            return 0;
+        }
+    }
+
+    private int doReindex() throws IOException {
         List<Resource> resources = resolveDocs();
         if (resources.isEmpty()) {
             throw new IllegalStateException("没有找到任何文档，请检查 rag.docs-location 配置：" + props.docsLocation());

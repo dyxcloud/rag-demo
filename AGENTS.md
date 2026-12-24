@@ -56,6 +56,7 @@ config/   RagConfig(VectorStore / RetrievalAugmentationAdvisor / ChatClient Bean
 service/  IngestService(建库编排) / RagService(问答) / EmptyRetrievalException
 service/parser/  DocumentParser 接口 + MarkdownDocumentParser(md/txt) + ExcelDocumentParser(xlsx/xls, POI 行→Document) + TikaDocumentParser(docx/pdf/html)
 api/      RagController + GlobalExceptionHandler + dto/
+eval/     评测：eval/questions.json(题库) + src/test/.../eval/RagEvalRunner(跑分，默认不执行) + test-result.md(汇总表) + test-result-detail.md(最近一次明细)
 ```
 
 - 配置一律走 `rag.*`，绑定在 `RagProperties` record，不要在代码里写死数字。
@@ -63,6 +64,7 @@ api/      RagController + GlobalExceptionHandler + dto/
 - 检索结果必须带 `source` + `chunk_index` 元数据，回答必须能溯源；多语料解析（M3-A）后还保留 `type`（markdown/excel/pdf/docx/html）、Excel 的 `sheet`/`row` 元数据。
 - 多语料入库：语料放在**项目根目录 `docs/`**（外置，**禁止**放回 `src/main/resources/`，jar 只包含代码和配置），`rag.docs-location` 用 `file:./docs/**` 递归扫描，按扩展名分发 `service/parser/` 下解析器；`.gz` 和图片自动跳过；单文件解析失败只记日志不阻断整次建库；Excel 一行数据 → 一个 Document，保留“列名：值”语义。
 - 向量化进度：`IngestService` 每 10 批（第 1 批和最后一批也打）输出 `向量化进度：已处理/总数（百分比），已用 x s，预计剩余 y s`；单批失败会打批次与切片范围。`SimpleVectorStore`/`TextSplitter` 的逐文档 INFO 日志已在 yml 降为 WARN。
+- 调试报文日志：`RagConfig` 检索器外层打印 `向量检索输入：query=[...]` 与命中片段来源/得分；`LlmLoggingAdvisor`（order=100，位于 `RetrievalAugmentationAdvisor` 之后）打印 `LLM 调用输入报文`（system + 增强后的 user 全文）与 `LLM 调用输出（同步/流式最终结果）`。
 - 召回为空时**直接拒答**，不调用模型（省钱且防幻觉）。
 - **问答主链路统一走 `RetrievalAugmentationAdvisor`**（2026-12-22 起）：`RagConfig` 组装 `VectorStoreDocumentRetriever`（`topK` / `similarityThreshold` 取 `RagProperties`）+ `ContextualQueryAugmenter` + 自定义 fail-fast `QueryAugmenter`；`RagService` 只依赖 `ChatClient`，不要重新手写「检索 → 拼提示词」。
 - **空召回拒答必须用自定义 `QueryAugmenter` 抛 `EmptyRetrievalException`**：内置 `ContextualQueryAugmenter.allowEmptyContext(false)` 在空文档时仍会调用模型（只是换一段拒答提示词），满足不了本项目的「不调模型」约束。
@@ -75,7 +77,16 @@ api/      RagController + GlobalExceptionHandler + dto/
 - `http/http-client.env.json` 定义 `dev` / `docker` 两套 `host` 变量；新增接口时同步补到对应 `.http` 文件并加 `client.test` 断言。
 - 参数校验必须返回 **400**：缺参走 `MissingServletRequestParameterException`，空值走 `IllegalArgumentException`，两者都在 `GlobalExceptionHandler` 里单独处理，不要落到兜底 500。
 
-## 六、当前状态与下一步
+## 六、模型与评测约定（2026-12-24）
 
-已完成：建库链路、问答链路、向量落盘/加载、异常中文化（含 400 参数校验）、IDEA HTTP 调试文件、问答主链路改用 `RetrievalAugmentationAdvisor`（含空召回 fail-fast 单测与实机接口验证）、SSE 流式问答 `/api/ask/stream`（事件契约 + 浏览器演示页 `static/stream.html` + UTF-8 修复）、换多模态模型后 `multi-model=true` 端点路由修复、重建索引清旧向量、M3-A 多语料解析第一版（md/Excel/Tika 三解析器 + 单元测试）。
-未完成：M3 的解析实验记录/分块/TopK/重排实验、M4 评测集、多轮对话、pgvector、混合检索、异步入库与去重。详见 `.agents/PROJECT_PLAN.md`。
+- 当前模型（价格最低档）：LLM `qwen3.7-flash`（`spring.ai.dashscope.chat.options.model`）、Embedding `qwen3.7-text-embedding-flash` 1024 维（`spring.ai.dashscope.embedding.model`）。
+- **Embedding 配置没有 `options` 这一层**：`spring.ai.dashscope.embedding.model` / `.dimensions`；写成 `embedding.options.model` 不会绑定、会悄悄用默认 `text-embedding-v3`（历史踩坑，已修）。
+- `qwen3.7-flash` 已在 `DashScopeChatEndpoints.MULTIMODAL_MODELS` 白名单，自动走 multimodal-generation 端点，**不要再写 `multi-model: true`**；只有白名单未收录的模型（如 `qwen4-35b-a3b`）才需要强制。
+- 换 embedding 模型或改 chunk 参数后必须 `POST /api/index` 重建向量库，否则评判结果不可信。
+- `GET /api/status`：返回 `chatModel` / `embeddingModel` / `embeddingDimensions` / `chunkCount`（读 `vector-store.json` 顶层 key 数）/ `indexing` / `topK` / `similarityThreshold` / `chunkSize` / `chunkOverlap` / `docsLocation` / `storePath`；`stream.html` 顶部调试信息卡片消费此接口，并提供「手动重建索引」按钮（`POST /api/index`，带确认弹窗、建库中禁用）。`IngestService` 提供 `isIndexing()` / `currentChunkCount()`。
+- 评测命令：`mvn -B test -Dtest=RagEvalRunner`（可加 `-Deval.note="..."`）。评测类名不带 Test 后缀，默认 `mvn test` 不执行；每次运行在 `test-result.md` 追加一行汇总、覆盖 `test-result-detail.md`。改 `application.yml` 的 `rag.top-k` / `rag.similarity-threshold` 直接重跑即可对比。
+
+## 七、当前状态与下一步
+
+- 已完成：M1/M2 基础链路、SSE、Advisor 主链路、M3-A 多语料解析、日志、**M4 评测基础设施**（28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表 + 明细）、语料收敛为 `docs/` 16 文件（1.07MB，`docs-2026-12-24`）、模型切换为 `qwen3.7-flash` / `qwen3.7-text-embedding-flash`。
+- 未跑：评测基线（需用户手动重建索引后运行）；M3-B/C/D 实验、M5 工程化项。详见 `.agents/PROJECT_PLAN.md`。

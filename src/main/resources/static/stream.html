@@ -126,6 +126,18 @@
         }
         .log { max-height: 180px; overflow: auto; font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
         .log div { white-space: pre-wrap; word-break: break-all; }
+        .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+        .card-head .section-title { margin: 0; }
+        .meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; font-size: 12px; }
+        .meta .row { display: flex; gap: 8px; min-width: 0; }
+        .meta .k { color: var(--muted); flex: 0 0 86px; }
+        .meta .v { color: var(--text); word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+        .meta .v.err { color: var(--err); }
+        .index-status { font-size: 12px; color: var(--muted); margin-top: 8px; min-height: 18px; word-break: break-all; }
+        .index-status.ok { color: var(--ok); }
+        .index-status.warn { color: var(--warn); }
+        .index-status.err { color: var(--err); }
+        @media (max-width: 600px) { .meta { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -133,6 +145,15 @@
     <div>
         <h1>RAG 流式问答演示</h1>
         <p class="sub">SSE 事件：citations → delta* → done / refusal / failed，逐条到达并实时渲染。</p>
+    </div>
+
+    <div class="card">
+        <div class="card-head">
+            <p class="section-title">调试信息</p>
+            <button id="indexBtn" class="ghost" type="button">手动重建索引（POST /api/index）</button>
+        </div>
+        <div id="meta" class="meta">加载中…</div>
+        <div id="indexStatus" class="index-status"></div>
     </div>
 
     <div class="card">
@@ -172,8 +193,12 @@
     const statusEl = document.getElementById('status');
     const citationsEl = document.getElementById('citations');
     const logEl = document.getElementById('log');
+    const metaEl = document.getElementById('meta');
+    const indexBtn = document.getElementById('indexBtn');
+    const indexStatusEl = document.getElementById('indexStatus');
 
     let controller = null;
+    let indexRunning = false;
 
     function setStatus(text, cls) {
         statusEl.textContent = text;
@@ -323,6 +348,88 @@
             ask(btn.dataset.q);
         });
     });
+
+    // ---------- 调试信息面板：模型 / 语料分片数 / RAG 参数 / 手动建库 ----------
+    const META_FIELDS = [
+        ['对话模型', s => s.chatModel],
+        ['向量模型', s => `${s.embeddingModel}（${s.embeddingDimensions} 维）`],
+        ['语料分片数', s => s.chunkCount],
+        ['top-k', s => s.topK],
+        ['相似度阈值', s => s.similarityThreshold],
+        ['chunk-size', s => s.chunkSize],
+        ['chunk-overlap', s => s.chunkOverlap],
+        ['建库状态', s => s.indexing ? '建库中…' : '空闲'],
+        ['语料目录', s => s.docsLocation],
+        ['向量库文件', s => s.storePath]
+    ];
+
+    function setIndexStatus(text, cls) {
+        indexStatusEl.textContent = text;
+        indexStatusEl.className = 'index-status' + (cls ? ' ' + cls : '');
+    }
+
+    function renderStatus(s) {
+        metaEl.innerHTML = '';
+        META_FIELDS.forEach(([label, getter]) => {
+            const row = document.createElement('div');
+            row.className = 'row';
+            const k = document.createElement('span');
+            k.className = 'k';
+            k.textContent = label;
+            const v = document.createElement('span');
+            v.className = 'v';
+            const value = getter(s);
+            v.textContent = (value === undefined || value === null || value === '') ? '-' : String(value);
+            row.appendChild(k);
+            row.appendChild(v);
+            metaEl.appendChild(row);
+        });
+    }
+
+    async function loadStatus() {
+        try {
+            const resp = await fetch('/api/status', { cache: 'no-store' });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.detail || data.error || ('HTTP ' + resp.status));
+            renderStatus(data);
+            indexBtn.disabled = indexRunning || !!data.indexing;
+            if (!indexRunning && data.indexing) {
+                setIndexStatus('服务端正在建库中…', 'warn');
+            }
+            return data;
+        } catch (e) {
+            metaEl.innerHTML = '';
+            const err = document.createElement('div');
+            err.className = 'v err';
+            err.textContent = '读取 /api/status 失败：' + (e.message || '未知错误');
+            metaEl.appendChild(err);
+            return null;
+        }
+    }
+
+    indexBtn.addEventListener('click', async () => {
+        if (indexRunning) return;
+        if (!confirm('将重新解析 docs/ 并调用 Embedding 接口（会产生调用费用），确认重建索引？')) return;
+        indexRunning = true;
+        indexBtn.disabled = true;
+        setIndexStatus('建库中，请保持页面打开（耗时取决于切片数量，可能要几分钟）…', 'warn');
+        const startedAt = performance.now();
+        try {
+            const resp = await fetch('/api/index', { method: 'POST' });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.detail || data.error || ('HTTP ' + resp.status));
+            const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
+            setIndexStatus(`建库完成：${data.chunks} 个切片，耗时 ${seconds}s`, 'ok');
+        } catch (e) {
+            setIndexStatus('建库失败：' + (e.message || '未知错误'), 'err');
+        } finally {
+            indexRunning = false;
+            await loadStatus();
+            indexBtn.disabled = false;
+        }
+    });
+
+    loadStatus();
 </script>
 </body>
 </html>
