@@ -94,6 +94,16 @@
             <artifactId>spring-ai-tika-document-reader</artifactId>
         </dependency>
 
+        <!--
+          Excel 工单解析用 Apache POI（逐行读取，保留表头语义）。
+          Tika 其实会传递引入 poi-ooxml，但显式声明版本，避免 Tika 升级时把我们直接调用的 API 版本顶掉。
+        -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>5.5.1</version>
+        </dependency>
+
         <!-- 向量库抽象 + SimpleVectorStore（内存实现，零外部依赖，适合第一阶段） -->
         <dependency>
             <groupId>org.springframework.ai</groupId>

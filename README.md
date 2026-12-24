@@ -6,7 +6,7 @@
 
 ```
 建库（离线，只跑一次）
-  文档 → Tika 读取 → 按 token 切片 → Embedding 向量化 → 存入向量库 → 落盘 JSON
+  外部 docs/ → 多语料解析（md/Excel/Tika）→ 按 token 切片 → Embedding 向量化 → 存入向量库 → 落盘 JSON
 
 问答（在线，每次请求）
   问题 → VectorStoreDocumentRetriever 检索 TopK
@@ -25,16 +25,18 @@ src/main/java/com/example/ragdemo/
 │   ├── RagConfig.java             向量库 / RAG Advisor / ChatClient 三个 Bean
 │   └── RagProperties.java         绑定 application.yml 的 rag.* 配置
 ├── service/
-│   ├── IngestService.java         建库：读取 → 切片 → 向量化 → 落盘
+│   ├── IngestService.java         建库：读取 → 解析 → 切片 → 向量化 → 落盘
+│   ├── parser/                    多语料解析：DocumentParser + Markdown / Excel(POI) / Tika
 │   ├── RagService.java            问答：同步 ask + 流式 streamAsk
 │   └── EmptyRetrievalException.java 空召回信号：直接拒答，不调用模型
 └── api/
     ├── RagController.java         POST /api/index、GET /api/ask、GET /api/ask/stream
     ├── GlobalExceptionHandler.java 把 Key 错误翻译成人话
     └── dto/                       AskResponse、Citation、RagStreamEvent
+docs/                              外置知识库语料（不进 jar；支持 md/xlsx/docx/pdf/html，图片与 .gz 跳过）
 src/main/resources/
 ├── application.yml                配置（模型、TopK、阈值、切片大小、流式超时…）
-└── docs/                          示例知识库（员工手册、值班规范）
+└── static/stream.html             SSE 流式演示页
 http/                              IDEA HTTP Client 调试文件（见 http/README.md）
 ├── index.http                     建库 / 重建索引
 ├── ask.http                       8 个同步问答用例（含拒答验证、参数校验）
@@ -82,9 +84,18 @@ setx DASHSCOPE_API_KEY "sk-你的key"
 # 编译（使用全局 Maven 配置与 ~/.m2 本地仓库）
 mvn -B clean package -DskipTests
 
-# 启动
+# 启动（无需额外启动参数；语料目录配置在 application.yml 的 rag.docs-location）
 java -jar target/rag-demo-0.0.1-SNAPSHOT.jar
 ```
+
+> 语料已外置到项目根目录 `docs/`，**不会打进 jar**；jar 只包含代码、`application.yml` 与演示页。
+> 要更换语料目录，直接改 `application.yml`：
+>
+> ```yaml
+> rag:
+>   docs-location: file:./docs/**            # 相对启动目录
+>   # docs-location: file:D:/data/rag-docs/**  # 绝对路径
+> ```
 
 ### 1) 建库
 

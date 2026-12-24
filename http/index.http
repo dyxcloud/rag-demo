@@ -3,7 +3,7 @@
 //
 //  什么时候跑：
 //    1. 第一次启动后（向量库为空）
-//    2. 改了 src/main/resources/docs/ 下的文档
+//    2. 改了项目根目录 docs/ 下的文档
 //    3. 改了 application.yml 里的 chunk-size / chunk-overlap
 //
 //  注意：这一步会真实调用 Embedding 接口（有少量费用）。

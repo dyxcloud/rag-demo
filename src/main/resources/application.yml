@@ -35,8 +35,15 @@ rag:
   # 切片大小（token 数）与重叠量
   chunk-size: 400
   chunk-overlap: 50
-  # 知识库文档位置（支持通配符，可写 classpath: 或 file:）
-  docs-location: classpath:docs/*.md
+  # 知识库文档位置：放项目根目录 docs/ 下，不打包进 jar，相对启动目录读取
+  #   更换语料目录直接改这里即可，不需要启动参数；支持绝对路径，例如：
+  #     docs-location: file:D:/corpus/docs/**
+  #     docs-location: file:/opt/rag/docs/**
+  #   md/txt -> Markdown 解析；xlsx/xls -> POI 工单解析；docx/pdf/html -> Tika；.gz 和图片自动跳过
+  # 注意：当前全量语料约 1.9 万个切片，首次调试建议先缩小范围，例如：
+  #   docs-location: file:./docs/业务文档/**                    （业务文档，约 900 片）
+  #   docs-location: file:./docs/工单资料/平台同步物流特性表.xlsx （单个工单表，87 片）
+  docs-location: file:./docs/**
   # 向量库落盘位置（重启后不用重新调用 Embedding 接口）
   store-path: ./data/vector-store.json
   # 流式输出时相邻两个事件的最大等待时间，超时则终止并返回 failed 事件
@@ -55,3 +62,11 @@ logging:
     # 空召回拒答会触发 BaseAdvisor 抛异常，Spring AI 聚合器随之打 ERROR 噪声；
     # 真正的失败已由 RagService 记录日志并转成 failed 事件，这里关掉避免误导。
     org.springframework.ai.chat.model.MessageAggregator: OFF
+    # 工单 Excel 里粘贴的语雀/TAPD 链接不是合法 URI，POI 读取超链接关系时会逐个降级成
+    # dummy-URI 并打 ERROR 堆栈；解析结果不受影响（文档正文照常抽取），关掉避免刷屏。
+    org.apache.poi.openxml4j.opc.PackageRelationshipCollection: OFF
+    # SimpleVectorStore 每篇文档打一条 "Calling EmbeddingModel..."，量大刷屏；
+    # 进度改由 IngestService 按批输出「向量化进度：x/y」。
+    org.springframework.ai.vectorstore.SimpleVectorStore: WARN
+    # 每个超长文档会打一条 Splitting up document into N chunks，同样降噪
+    org.springframework.ai.transformer.splitter.TextSplitter: WARN
