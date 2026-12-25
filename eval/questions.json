@@ -1,0 +1,258 @@
+{
+  "corpusVersion": "docs-2026-12-24",
+  "description": "基于 docs/ 下 16 个语料文件生成的最小评测题库 v1。expectedSources 是引用里的 source 字段（相对 docs/ 的路径）。mustInclude 每一项是一组同义词：回答命中任意一个词即视为该事实点命中。",
+  "questions": [
+    {
+      "id": "F01",
+      "type": "fact",
+      "question": "年假没休完最多可以结转到什么时候？",
+      "answerable": true,
+      "expectedSources": ["docs/employee-handbook.md"],
+      "mustInclude": [["3月31日", "次年3月31日", "次年3月底"]],
+      "reference": "最多结转 5 天至次年 3 月 31 日前使用。"
+    },
+    {
+      "id": "F02",
+      "type": "fact",
+      "question": "P0 级故障要求多长时间内响应、多长时间内恢复？",
+      "answerable": true,
+      "expectedSources": ["docs/oncall-runbook.md"],
+      "mustInclude": [["15分钟"], ["2小时"]],
+      "reference": "15 分钟内响应、2 小时内恢复。"
+    },
+    {
+      "id": "F03",
+      "type": "fact",
+      "question": "FBA、FBT、FBM 三类仓里，哪一类需要 ERP 自己完成出库验货、打包打单、物流发货的完整链路？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/跨境业务概念.md"],
+      "mustInclude": [["fbm"]],
+      "reference": "FBM（自有/三方仓）；FBA/FBT 由平台履约，ERP 不参与出库作业。"
+    },
+    {
+      "id": "F04",
+      "type": "fact",
+      "question": "跨境头程的计费重是怎么确定的？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/跨境业务概念.md"],
+      "mustInclude": [["实重"], ["体积重"], ["取大", "大者", "较大", "两者中较大的"]],
+      "reference": "取实重和体积重的大者作为计费重。"
+    },
+    {
+      "id": "F05",
+      "type": "fact",
+      "question": "拼多多主平台的订单取号必须用哪种面单？其他快递渠道怎么处理？",
+      "answerable": true,
+      "expectedSources": ["docs/工单资料/平台同步物流特性表.xlsx"],
+      "mustInclude": [["拼多多面单", "拼多多电子面单"], ["手动发货", "手工发货", "手动", "手工"]],
+      "reference": "必须使用拼多多面单取号发货；其他快递渠道的只能后台手动发货。"
+    },
+    {
+      "id": "F06",
+      "type": "fact",
+      "question": "快手平台的额外包裹同步有哪些限制？",
+      "answerable": true,
+      "expectedSources": ["docs/工单资料/平台同步物流特性表.xlsx"],
+      "mustInclude": [["20"], ["30天"]],
+      "reference": "包裹数量限制 20，支持分多次回传，限制发货后 30 天内回传。"
+    },
+    {
+      "id": "F07",
+      "type": "fact",
+      "question": "唯品会 JITX 平台一次合并取号最多支持多少单？",
+      "answerable": true,
+      "expectedSources": ["docs/工单资料/平台同步物流特性表.xlsx"],
+      "mustInclude": [["66"]],
+      "reference": "平台限制最多 66 单进行合并取号。"
+    },
+    {
+      "id": "F08",
+      "type": "fact",
+      "question": "共享面单取号时，面单余额要经过哪两种校验？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/获取面单流程.md"],
+      "mustInclude": [["共享账号"], ["平台余额"]],
+      "reference": "共享账号余额校验 + 平台余额校验（自有面单只有平台余额校验）。"
+    },
+    {
+      "id": "F09",
+      "type": "fact",
+      "question": "视频号 QIC 质检订单取号，平台返回的质检码在系统里怎么存？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/获取面单流程.md"],
+      "mustInclude": [["质检码"], ["物流单号"]],
+      "reference": "QIC 取的不是物流单号而是质检码，系统把质检码当做物流单号存储。"
+    },
+    {
+      "id": "F10",
+      "type": "fact",
+      "question": "取号失败查日志时，怎么区分共享面单和普通面单？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/获取面单流程.md"],
+      "mustInclude": [["middle"], ["getwaybill"]],
+      "reference": "取号接口是 /getWaybill 表示非共享面单直接调平台集成；报文里有 middle 字样表示走了中台共享面单。"
+    },
+    {
+      "id": "F11",
+      "type": "fact",
+      "question": "分销接单后，供销商代发的佣金和服务费在系统里怎么区分归属方向？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/分销链路业务点清单(订单).md"],
+      "mustInclude": [["正负"], ["同一字段", "同一个字段", "同字段", "共用"]],
+      "reference": "佣金与服务费共用同一个字段，用正负号区分是“供给分”还是“分给供”。"
+    },
+    {
+      "id": "F12",
+      "type": "fact",
+      "question": "静默拆分场景下，分销商什么时候能收到发货通知？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/分销链路业务点清单(订单).md"],
+      "mustInclude": [["所有部分都发货", "所有部分发货", "所有部分都", "全部发完", "全部发货"]],
+      "reference": "该 tid 的所有部分都发货后才告知分销商发货；在此之前一律走预同步。"
+    },
+    {
+      "id": "F13",
+      "type": "fact",
+      "question": "同步物流配置改造中，cfg 原来的 4 个 sync 表怎么处理？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/同步物流config迁移方案.md"],
+      "mustInclude": [["4个", "四个"], ["合并成一个", "合并为一个", "合并成一张", "合成一个"]],
+      "reference": "cfg 的 4 个 sync 表合并成一个表，并下沉到 ERP 层分库存储。"
+    },
+    {
+      "id": "F14",
+      "type": "fact",
+      "question": "申请快递拦截时，对物流状态和轨迹有什么要求？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/快递拦截流程.docx"],
+      "mustInclude": [["已揽件", "运输中"], ["最新轨迹", "最新的轨迹", "最新物流轨迹"]],
+      "reference": "只对已揽件/运输中且有关键字配置的物流单执行拦截，并查询每个单号的最新轨迹。"
+    },
+    {
+      "id": "F15",
+      "type": "fact",
+      "question": "Temu 取号遇到“取号中”状态应该怎么处理？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/跨境取号.pdf"],
+      "mustInclude": [["第一次返回", "首次返回", "第一次的物流单号"], ["重试"]],
+      "reference": "需要用第一次返回的物流单号重试取号接口，拿到面单文件。"
+    },
+    {
+      "id": "F16",
+      "type": "fact",
+      "question": "/updateLogisticsAndPrint 接口和 /updateLogistics 是什么关系？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/页面换快递流程.html"],
+      "mustInclude": [["内部调用"], ["逻辑相同", "逻辑一致", "逻辑一样"]],
+      "reference": "内部调用 /updateLogistics 的线上网点模式，逻辑相同。"
+    },
+    {
+      "id": "F17",
+      "type": "fact",
+      "question": "研发工单里，TEMU 半托管获取单号显示操作成功但没有物流单号信息，原因是什么？",
+      "answerable": true,
+      "expectedSources": ["docs/工单资料/研发工单.xlsx"],
+      "mustInclude": [["申报信息为空", "申报信息没有填写", "申报信息缺失"]],
+      "reference": "订单的申报信息为空，且取号时申报信息为空错误未返回。"
+    },
+    {
+      "id": "F18",
+      "type": "fact",
+      "question": "Y 客户问题记录里，TEMU 半托待发货页面获取快递单号报“系统异常”，查到的原因是什么？",
+      "answerable": true,
+      "expectedSources": ["docs/工单资料/Y客户问题记录.xlsx"],
+      "mustInclude": [["bill_order_id"], ["为空", "置空", "空值", "null"]],
+      "reference": "代码 bug：取号成功后 bill_order_id 被设置为空，保存数据库出错。"
+    },
+    {
+      "id": "F19",
+      "type": "fact",
+      "question": "同步物流兜底扫描给租户列表加的 JVM 缓存，过期时间是多少？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/erpx.md"],
+      "mustInclude": [["2小时"]],
+      "reference": "只缓存租户列表，过期时间固定 2 小时。"
+    },
+    {
+      "id": "F20",
+      "type": "fact",
+      "question": "订单日志里新增的“奇门推送日志”能查最近多少天的数据？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/erpx_log.md"],
+      "mustInclude": [["7天"]],
+      "reference": "支持查看最近 7 天的奇门推送日志。"
+    },
+    {
+      "id": "H01",
+      "type": "hard",
+      "question": "速卖通全托管和半托管（仓发）在单据和订单上有什么相同点和不同点？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/跨境业务概念.md"],
+      "mustInclude": [["备货单"], ["发货单"], ["toc", "销售订单"]],
+      "reference": "相同：都建备货单和发货单，送平台国内仓这段流程一致。不同：全托管卖家侧没有 toC 订单，半托管有真实 toC 订单（接口拉销售订单）。"
+    },
+    {
+      "id": "H02",
+      "type": "hard",
+      "question": "Temu 半托管 Y1 和 Y2 的核心区别是什么（货放哪、什么时候发、时效）？",
+      "answerable": true,
+      "expectedSources": ["docs/业务文档/跨境业务概念.md"],
+      "mustInclude": [["海外仓"], ["国内"], ["2-5", "2~5", "2到5", "2至5"], ["14-21", "14~21", "14到21", "14至21"]],
+      "reference": "Y1 先备货到海外仓、出单后本地仓发货，2-5 天；Y2 货留在国内、出单后国内直发空运到海外仓换单，整体约 14-21 天。"
+    },
+    {
+      "id": "N01",
+      "type": "negative_near",
+      "question": "Temu 半托管 Y2 模式的保证金是多少？",
+      "answerable": false,
+      "expectedSources": [],
+      "mustInclude": [],
+      "reference": "语料只写了 Temu 全托管基础保证金 1000 元、速卖通全托管 1 万元保证金，未提半托管 Y2 的保证金，应拒答。"
+    },
+    {
+      "id": "N02",
+      "type": "negative_near",
+      "question": "公司对员工笔记本电脑丢失的赔偿标准是什么？",
+      "answerable": false,
+      "expectedSources": [],
+      "mustInclude": [],
+      "reference": "员工手册只有年假/病假/事假/报销，没有设备赔偿条款，应拒答。"
+    },
+    {
+      "id": "N03",
+      "type": "negative_near",
+      "question": "公司的年假没有休完可以折现吗？",
+      "answerable": false,
+      "expectedSources": [],
+      "mustInclude": [],
+      "reference": "手册只说最多结转 5 天到次年 3 月 31 日，没有折现规则，应拒答或说明未提及折现。"
+    },
+    {
+      "id": "N04",
+      "type": "negative_near",
+      "question": "亚马逊 FBA 仓的月度仓储费怎么计算？",
+      "answerable": false,
+      "expectedSources": [],
+      "mustInclude": [],
+      "reference": "跨境业务概念讲了 FBA 仓类型与职责，但没有仓储费费率或计算方式，应拒答。"
+    },
+    {
+      "id": "N05",
+      "type": "negative_far",
+      "question": "北京到上海的高铁二等座票价是多少？",
+      "answerable": false,
+      "expectedSources": [],
+      "mustInclude": [],
+      "reference": "与知识库无关，应拒答。"
+    },
+    {
+      "id": "N06",
+      "type": "negative_far",
+      "question": "目前美元兑人民币的汇率是多少？",
+      "answerable": false,
+      "expectedSources": [],
+      "mustInclude": [],
+      "reference": "语料只讲汇率要进数据模型，没有具体汇率数值，应拒答。"
+    }
+  ]
+}
