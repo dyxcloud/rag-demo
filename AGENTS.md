@@ -54,7 +54,7 @@ com.alibaba.cloud.ai:spring-ai-alibaba-dashscope <!-- DashScopeApi，否则 Embe
 ```
 config/   RagConfig(VectorStore / RetrievalAugmentationAdvisor / ChatClient Bean) + RagProperties(record 绑定 rag.*)
 service/  IngestService(建库编排) / RagService(问答) / EmptyRetrievalException
-service/parser/  DocumentParser 接口 + MarkdownDocumentParser(md/txt) + ExcelDocumentParser(xlsx/xls, POI 行→Document) + TikaDocumentParser(docx/pdf/html)
+service/parser/  DocumentParser 接口 + MarkdownDocumentParser(md/txt) + ExcelDocumentParser(xlsx/xls, POI 行→Document) + TikaDocumentParser(docx/pdf/html，**PDF 额外清噪**：去 http 链接、af:// 注解占位、页码 1/3 与「第 N 页」、URL 换行残片、独立 URL ID 残片)
 service/chunk/   ChunkStrategy 接口 + TokenChunkStrategy(固定 token 基线) + HeadingChunkStrategy(md 按标题 + 【标题】面包屑 + heading_path metadata) + RowChunkStrategy(Excel 一行一片，超 2000 字符回退 token) + ChunkStrategyRouter(按 rag.chunk-strategy 与 type 选策略)
 api/      RagController + GlobalExceptionHandler + dto/
 eval/     评测：eval/questions.json(题库) + src/test/.../eval/RagEvalRunner(跑分，默认不执行) + test-result.md(汇总表) + test-result-detail.md(最近一次明细)
@@ -84,6 +84,7 @@ eval/     评测：eval/questions.json(题库) + src/test/.../eval/RagEvalRunner
 - 当前模型（价格最低档）：LLM `qwen3.7-flash`（`spring.ai.dashscope.chat.options.model`）、Embedding `qwen3.7-text-embedding-flash` 1024 维（`spring.ai.dashscope.embedding.model`）。
 - **Embedding 配置没有 `options` 这一层**：`spring.ai.dashscope.embedding.model` / `.dimensions`；写成 `embedding.options.model` 不会绑定、会悄悄用默认 `text-embedding-v3`（历史踩坑，已修）。
 - `qwen3.7-flash` 已在 `DashScopeChatEndpoints.MULTIMODAL_MODELS` 白名单，自动走 multimodal-generation 端点，**不要再写 `multi-model: true`**；只有白名单未收录的模型（如 `qwen4-35b-a3b`）才需要强制。
+- **qwen3.7-flash 默认开启深度思考**（隐藏 thinking tokens）：实测同题首 token 从 12.2s 降到 1.4s、整答从 13.8s 降到 2.5s（仅靠 `spring.ai.dashscope.chat.options.enable-thinking: false`）。本项目的知识库事实问答已默认关闭；若要做推理题对比，改 `true` 后重跑 `RagEvalRunner`。历史评测基线是思考开启时跑的。
 - 换 embedding 模型或改 chunk 参数后必须 `POST /api/index` 重建向量库，否则评判结果不可信。
 - `GET /api/status`：返回 `chatModel` / `embeddingModel` / `embeddingDimensions` / `chunkCount`（读 `vector-store.json` 顶层 key 数）/ `indexing` / `topK` / `similarityThreshold` / `chunkSize` / `chunkOverlap` / `chunkStrategy` / `docsLocation` / `storePath`；`stream.html` 顶部调试信息卡片消费此接口，并提供「手动重建索引」按钮（`POST /api/index`，带确认弹窗、建库中禁用）。`IngestService` 提供 `isIndexing()` / `currentChunkCount()`。
 - 评测命令：`mvn -B test -Dtest=RagEvalRunner`（可加 `-Deval.note="..."`）。评测类名不带 Test 后缀，默认 `mvn test` 不执行；每次运行在 `test-result.md` 追加一行汇总、覆盖 `test-result-detail.md`。改 `application.yml` 的 `rag.top-k` / `rag.similarity-threshold` 直接重跑即可对比。
@@ -91,4 +92,4 @@ eval/     评测：eval/questions.json(题库) + src/test/.../eval/RagEvalRunner
 ## 七、当前状态与下一步
 
 - 已完成：M1/M2 基础链路、SSE、Advisor 主链路、M3-A 多语料解析、日志、M4 评测基础设施（28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表 + 明细）、评测基线（4/0.45，答对率 90.9%，可复现）、M3-C TopK/阈值实验（结论在 `test-result.md`）、**M3-B 分块策略代码**（`structured` 为默认，待重建索引后跑对照）。
-- 未做：M3-B 对照评测、M3-D 重排、M5 工程化项。详见 `.agents/PROJECT_PLAN.md`。
+- 下一步（2026-12-25 定）：M5 pgvector 持久化（Docker 部署 PostgreSQL+pgvector 进行中，Spring AI 接入、元数据过滤、按 source 删除）→ 增量/去重 → M3-D 重排（主线必做，定位「实践验证+原理讲解」，验收仅要求基准不下降）。评测集不再扩题。详见 `.agents/PROJECT_PLAN.md`。

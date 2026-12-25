@@ -54,6 +54,7 @@ ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT);
 - 全局：`spring.ai.dashscope.api-key`、`spring.ai.dashscope.base-url`
 - Chat：`spring.ai.dashscope.chat.options.{model,temperature,max-tokens,...}`；当前 `qwen3.7-flash` 已在 `DashScopeChatEndpoints.MULTIMODAL_MODELS` 白名单里，会自动走 multimodal-generation 端点，**不要再写 `multi-model: true`**（只有白名单外的模型如 `qwen4-35b-a3b` 才需要）
 - Embedding：`spring.ai.dashscope.embedding.{model,dimensions,text-type}` —— **没有 `options` 这一层！** 之前写成 `embedding.options.model` 不会绑定、静默使用默认 `text-embedding-v3`（2026-12-24 修正）
+- **qwen3.7-flash 慢的原因**：默认开启深度思考（无 `enable_thinking=false` 时会产出隐藏 reasoning tokens，首 token 前要等 10s+）。`spring.ai.dashscope.chat.options.enable-thinking: false` 实测 12.2s→1.4s（首字）、13.8s→2.5s（整答）。DashScopeChatOptions 还支持 `thinkingBudget` / `preserveThinking` / `reasoningEffort`；开启时可用 `spring.ai.dashscope.chat.options.thinking-display: ...` 或看响应 `reasoning_content` 判断是否在思考。
 - 当前 Embedding：`qwen3.7-text-embedding-flash`，支持 256/512/768/1024 维（默认 1024）；单次最多 20 条文本，项目仍按 10 条分批（`IngestService.EMBED_BATCH_SIZE`）
 
 ## 多语料解析（M3-A）
@@ -62,6 +63,7 @@ ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT);
 - **打包检查**：执行 `jar tf target/rag-demo-*.jar | grep docs` 结果应为空；`src/main/resources/` 只放 `application.yml` 和 `static/`。
 - **POI 超链接 ERROR 噪声**：工单 Excel 里粘贴的语雀/TAPD 链接不是合法 URI，POI 加载超链接关系时逐个降级为 dummy-URI 并打 ERROR 堆栈，**解析本身不失败**；已在 yml 关闭 `org.apache.poi.openxml4j.opc.PackageRelationshipCollection` 日志。真正的解析失败看 `IngestService` 的「解析失败，已跳过」。
 - **向量化进度**：`IngestService` 每 10 批输出 `向量化进度：x/y（%），批次 a/b，已用 ns，预计剩余 ms`；`SimpleVectorStore` 逐文档的 `Calling EmbeddingModel...` 已降为 WARN，避免刷屏。
+- **PDF 噪声清洗**：Tika 会把 PDF 超链接注解/页眉页码当正文抽出，`跨境取号.pdf` 实测切片里一堆语雀 URL、`af://n24`、`2/3`、被换行截断的链接残片，导致向量语义被稀释、检索不着。`TikaDocumentParser.cleanPdfText` 对 pdf 单独清洗（去 URL/af:// 占位/页码/URL 残片/孤立 URL ID、压连续空行），实测该 PDF 由 5 片变 2 片；docx/html 不动。改解析后必须重建索引。
 - **不要用 Tika 读工单 xlsx**：它把整表拍平成文本，列语义丢失。POI 逐行读，“列名：值”拼正文，metadata 带 `type=excel`、`sheet`、`row`。
 - POI 由 Tika 传递引入，但 pom 显式声明 `poi-ooxml:5.5.1`，避免 Tika 升级顶掉直接调用的 API。
 - **TOC 坑**：`erpx.md` 的 `[TOC]` 后面跟的是 NBSP（`\u00a0`），`trim()/strip()` 去不掉；解析前先把 `\u00a0` 替换为普通空格。

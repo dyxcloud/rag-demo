@@ -21,6 +21,11 @@ spring:
           # （只有白名单未收录的模型才需要 multi-model: true 强制路由，例如之前的 qwen4-35b-a3b）
           model: qwen3.7-flash
           temperature: 0.2
+          # 关闭深度思考（qwen3.7-flash 走 multimodal 端点时默认会先产出隐藏的思考 tokens）：
+          # 实测同一问题「年假有几天」：思考开启首字 12.2s / 整答 13.8s；关闭后首字 1.4s / 整答 2.5s。
+          # 本项目的问答是“依据参考资料作答”的事实型任务，思考带来的收益很小、延迟和 token 成本很高。
+          # 若要做复杂推理题、对比思考带来的准确率变化，改成 true 后重跑 RagEvalRunner 对比。
+          enable-thinking: false
       embedding:
         # 注意：Embedding 的配置项直接挂在 embedding 下，没有 options 这一层！
         # （DashScopeEmbeddingProperties 的字段就是 model / dimensions；之前误写成

@@ -39,4 +39,54 @@ class TikaDocumentParserTest {
                 .contains("第一步：选择新快递公司")
                 .doesNotContain("alert('x')");
     }
+
+    @Test
+    void cleansPdfNoiseLikeUrlsAnnotationsAndPageNumbers() {
+        // 模拟「跨境取号.pdf」经 Tika 抽取后的真实噪声形态
+        String raw = """
+                1/3
+
+                跨境取号种类
+
+                有些平台强制要求用平台物流取号: temu, tiktok, shopee等
+
+                跨境对接
+
+                af://n24
+                https://zsxj.yuque.com/g/dy3gxl/wlxhmu/xf8bpy79zfri4vr1/collaborator/join?token=abc
+
+                2/3
+
+                temu /logistic/getLogisticsWaybill
+                独立
+
+                取号重试的流程
+
+                temu: 接口响应有明确的取号中状态, 需要用第一次返回的物流单号重试取号接口,
+
+                hty66fkprs7i
+
+                /dy3gxl/ui0f5n/gco69b?singleDoc#
+
+                参考资料 https://zsxj.yuque.com/dy3gxl/wlxhmu/fwmohty66fkprs7i 见上文
+                第 3 页
+                """;
+
+        String cleaned = TikaDocumentParser.cleanPdfText(raw);
+
+        assertThat(cleaned)
+                .contains("跨境取号种类")
+                .contains("temu /logistic/getLogisticsWaybill")
+                .contains("接口响应有明确的取号中状态")
+                .contains("参考资料 见上文")   // 行内 URL 去掉、文字保留
+                .doesNotContain("https://")
+                .doesNotContain("af://")
+                .doesNotContain("singleDoc")
+                .doesNotContain("hty66fkprs7i")
+                .doesNotContain("1/3")
+                .doesNotContain("2/3")
+                .doesNotContain("第 3 页");
+        // 连续空行最多保留一个
+        assertThat(cleaned).doesNotContain("\n\n\n");
+    }
 }

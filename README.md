@@ -233,15 +233,15 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
 | M1 基础框架与调用链路 | 已完成 | DashScope Chat / Embedding 调通，400 参数校验与异常中文化 |
 | M2 基础 RAG 链路 | 已完成 | 建库、检索、引用、空召回拒答、SSE 流式 |
 | M3-A 多语料解析 | **已完成** | md/Excel(POI)/docx/pdf/html(Tika) 三解析器；外置 `docs/` 16 文件 1.07MB（终版语料）；单测 + 实机验证 |
-| M3-B 分块策略对比 | **策略代码已完成，对照待跑** | `chunk-strategy` 四选一（`structured` 默认：md 按标题 + 面包屑、Excel 行级、其他 token；`token` 旧基线）；实测切片 1677（structured）vs 1587（token）；**待重建索引后跑评测对比** |
+| M3-B 分块策略对比 | **已完成** | `structured` 默认（md 按标题+面包屑、Excel 行级、其余 token）；16:40 收尾评测：可答 22/22 全过、平均 1227ms；F15 由 PDF 清噪修复、F14 由题库补同义词修复；N03 判分口径待定 |
 | M3-C TopK / 阈值调参 | **已完成** | 扫 topK {2,4}×阈值 {0.42,0.45,0.47,0.50}，五组检索命中率恒 95.5%；4/0.45 可复现（两次完全一致）；保留 4/0.45 基线，结论见 `test-result.md`「M3-C 实验结论」 |
-| M3-D 重排 | 待做 | 大召回 + rerank 对比效果、延迟、成本 |
+| M3-D 重排 | **已列入主线必做，待做** | 定位为「实践验证 + 原理讲解」：大召回 + rerank → topN，评测只要求基准不下降；记录延迟与调用成本 |
 | M4 最小评测集 | **基础设施已完成** | 28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表；**基线待用户重建索引后手动跑** |
-| M5 增强检索与工程化 | 部分完成 | SSE 已实现；pgvector / 增量 / 混合检索 / 多轮待做 |
+| M5 增强检索与工程化 | **进行中：pgvector** | Docker 部署 pgvector 中；之后增量/去重、混合检索、多轮 |
 
 ## 下一步练习（建议顺序，与 `.agents/PROJECT_PLAN.md` 的 M 路线对齐）
 
-1. **M3-B 分块策略对比**：基线（`chunk-strategy: token`，4/0.45，已有 90.9% 答对率）→ 改成默认 `structured` 重建索引 → 跑 `RagEvalRunner` 对比；再按需扫 `chunk-size` 200/400/800（每次只改一个变量 + 重建索引）
-2. **M3-C TopK / 阈值调参**：已完成（0.42~0.50 区间差异 ≤1 题，基线保留 4/0.45），不再往下微调
-3. **M3-D 重排** / **M4 扩题**：近邻负例误命中靠阈值无效，交给重排或相对截断；把真实问法补进题库
-5. **M5 增强检索与工程化**：pgvector 持久化（含元数据过滤）→ 异步入库 / 去重 / 增量更新与删除 → 混合检索（BM25 + 向量 + RRF）→ 多轮对话（重点观察指代消解 / 查询改写）→ 其余工程化项
+1. **M5 pgvector 持久化（当前主线）**：Docker 部署 PostgreSQL + pgvector → Spring AI 接入 `PGvectorStore`（1024 维、HNSW）+ 元数据过滤 + 按 `source` 删除；验证与 JSON 库检索结果一致
+2. **M5 增量入库**：文件哈希 manifest → 只对新增/修改文件重新 embedding，删除文件同步删向量
+3. **M3-D 重排（主线必做）**：大召回 + rerank → topN；只要求基准不下降，输出延迟与成本对比 + 能讲清 bi-encoder / cross-encoder 区别
+4. **M5 其余按需**：混合检索（BM25 + 向量 + RRF）→ 多轮对话（指代消解 / 查询改写）→ 限流 / Token 统计
