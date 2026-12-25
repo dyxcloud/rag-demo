@@ -68,6 +68,15 @@ ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT);
 - **source 相对路径**：`classpath*:` 下 Resource description 是 URL，用 `resource.getURL().getPath()` 截取 `/docs/` 之后并用 `UriUtils.decode` 还原中文；否则只剩文件名、重名文件分不清。
 - 历史实测（2026-12-24 全量 docs 未裁剪时）：raw 18,377 篇 → 19,712 切片（`Y客户问题记录.xlsx` 13,682 行、`研发工单.xlsx` 4,595 行占绝大多数）。当前终版语料已裁剪为 16 文件约 1.07MB（`Y客户问题记录.xlsx` 671 行、`研发工单.xlsx` 492 行、`平台同步物流特性表.xlsx` 88 行），切片数请以 `/api/index` 日志为准。
 
+## 分块策略（M3-B）
+
+- 配置 `rag.chunk-strategy`：`structured`（默认）/`token`/`heading`/`row`；`ChunkStrategyRouter` 按 `metadata.type` 路由（`markdown`→heading，`excel`→row，其余→token）。
+- heading 策略：每个切片文本前缀 `【标题】父 > 子 > 当前`，metadata 加 `heading_path`；纯容器标题（正文为空）不产出切片；正文为空的前言按无标题处理；小节超 `chunk-size` 回退 token 切分且每个子片都重复前缀。
+- row 策略：一行一片原样返回；单行 > 2000 字符（`RowChunkStrategy.MAX_ROW_CHARS`）回退 token 切分，防止超长切片撑爆 embedding 输入。
+- `TokenTextSplitter` 的坑：文本 ≤ chunkSize token 时原样返回一片；≤ `minChunkLengthToEmbed`(5) 字符会返回**空列表**，所以 heading 策略里做了兜底保留原文。
+- 实测切片数（16 文件语料，chunk 400/50）：`structured` 1677 vs `token` 1587；差异主要在 md（erpx.md 202 vs 142，因按小节切更细）和长工单行（Y客户 670 vs 700，不再被拦腰切断）。
+- **改 `chunk-*` 任一参数都必须重建索引**；评测表 `test-result.md` 已加「分块策略」列。
+
 ## 评测（M4）
 
 - 题库 `eval/questions.json`；跑分 `mvn -B test -Dtest=RagEvalRunner`（类名不带 Test，默认 `mvn test` 不执行；可加 `-Deval.note="..."`）。

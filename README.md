@@ -27,6 +27,7 @@ src/main/java/com/example/ragdemo/
 ├── service/
 │   ├── IngestService.java         建库：读取 → 解析 → 切片 → 向量化 → 落盘
 │   ├── parser/                    多语料解析：DocumentParser + Markdown / Excel(POI) / Tika
+│   ├── chunk/                     分块策略（M3-B）：ChunkStrategyRouter + Token / Heading / Row 三种切法
 │   ├── RagService.java            问答：同步 ask + 流式 streamAsk
 │   └── EmptyRetrievalException.java 空召回信号：直接拒答，不调用模型
 └── api/
@@ -190,6 +191,7 @@ curl "http://localhost:8080/api/ask?q=公司的股票代码是多少"
 | `similarity-threshold` | 低于此分数的片段丢弃 | 更严格，减少无关内容，但可能该答的也拒答 |
 | `chunk-size` | 切片大小（token） | 片段更完整，但检索精度下降 |
 | `chunk-overlap` | 相邻切片重叠量 | 减少「一句话被切断」的损失，代价是冗余 |
+| `chunk-strategy` | 分块策略：`structured`（默认，md 按标题 / Excel 一行一片 / 其他 token）、`token`（旧基线）、`heading`、`row` | 改策略比改数字影响更大，必须重建索引 |
 
 调参口诀：**先看召回对不对，再看回答好不好。** 回答错了，九成是召回没捞到正确片段。
 
@@ -205,7 +207,7 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
 ```
 
 - 调参对比步骤：改 `application.yml` 的 `rag.top-k` / `rag.similarity-threshold` → 重跑上面的命令；`test-result.md` 会自动追加一行「参数 + 指标」，`test-result-detail.md` 保留最近一次逐题明细（哪一个题没命中、回答摘要都能看到）。
-- 改动 `chunk-size` / `chunk-overlap` / embedding 模型后：**先重建索引**（启动应用执行 `POST /api/index`，或重启后调一次），再跑评测；否则向量库还是旧的。
+- 改动 `chunk-size` / `chunk-overlap` / `chunk-strategy` / embedding 模型后：**先重建索引**（启动应用执行 `POST /api/index`，或重启后调一次），再跑评测；否则向量库还是旧的。评测表的「分块策略」列会记录本行用的是哪种切法。
 - 指标口径（完整定义见 `test-result.md`）：检索命中率、要点覆盖率、答对率、引用支撑率、拒答正确率、误拒率、平均耗时。
 - 说明：28 题规模只能发现明显退化，不能用来宣称「提升了 5%」这种小差异（20 题级样本的置信区间约 ±13%）；后续从真实工单问法里往题库里加题。
 
@@ -231,16 +233,15 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
 | M1 基础框架与调用链路 | 已完成 | DashScope Chat / Embedding 调通，400 参数校验与异常中文化 |
 | M2 基础 RAG 链路 | 已完成 | 建库、检索、引用、空召回拒答、SSE 流式 |
 | M3-A 多语料解析 | **已完成** | md/Excel(POI)/docx/pdf/html(Tika) 三解析器；外置 `docs/` 16 文件 1.07MB（终版语料）；单测 + 实机验证 |
-| M3-B 分块策略对比 | 待做 | 固定 token vs 工单行级 vs 按标题结构切（需先跑评测基线） |
-| M3-C TopK / 阈值调参 | 待做 | 用 `RagEvalRunner` 跑 `top-k × similarity-threshold` 矩阵 |
+| M3-B 分块策略对比 | **策略代码已完成，对照待跑** | `chunk-strategy` 四选一（`structured` 默认：md 按标题 + 面包屑、Excel 行级、其他 token；`token` 旧基线）；实测切片 1677（structured）vs 1587（token）；**待重建索引后跑评测对比** |
+| M3-C TopK / 阈值调参 | **已完成** | 扫 topK {2,4}×阈值 {0.42,0.45,0.47,0.50}，五组检索命中率恒 95.5%；4/0.45 可复现（两次完全一致）；保留 4/0.45 基线，结论见 `test-result.md`「M3-C 实验结论」 |
 | M3-D 重排 | 待做 | 大召回 + rerank 对比效果、延迟、成本 |
 | M4 最小评测集 | **基础设施已完成** | 28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表；**基线待用户重建索引后手动跑** |
 | M5 增强检索与工程化 | 部分完成 | SSE 已实现；pgvector / 增量 / 混合检索 / 多轮待做 |
 
 ## 下一步练习（建议顺序，与 `.agents/PROJECT_PLAN.md` 的 M 路线对齐）
 
-1. **跑 M4 基线**：重启应用后 `POST /api/index` 重建索引（换模型+换语料必须重建）→ `mvn -B test -Dtest=RagEvalRunner` → 记下 `test-result.md` 第一行
-2. **M3-C TopK / 阈值调参**：固定分块方案，改 `rag.top-k` / `rag.similarity-threshold` 反复跑评测，看命中率、答对率、拒答正确率、误拒率的拉扯
-3. **M3-B 分块策略对比**：改 `chunk-size` / `chunk-overlap`（或后续加分块策略）→ 重建索引 → 再跑评测，每次改一个变量
-4. **M3-D 重排**：大召回 + rerank，对比效果、延迟与成本
+1. **M3-B 分块策略对比**：基线（`chunk-strategy: token`，4/0.45，已有 90.9% 答对率）→ 改成默认 `structured` 重建索引 → 跑 `RagEvalRunner` 对比；再按需扫 `chunk-size` 200/400/800（每次只改一个变量 + 重建索引）
+2. **M3-C TopK / 阈值调参**：已完成（0.42~0.50 区间差异 ≤1 题，基线保留 4/0.45），不再往下微调
+3. **M3-D 重排** / **M4 扩题**：近邻负例误命中靠阈值无效，交给重排或相对截断；把真实问法补进题库
 5. **M5 增强检索与工程化**：pgvector 持久化（含元数据过滤）→ 异步入库 / 去重 / 增量更新与删除 → 混合检索（BM25 + 向量 + RRF）→ 多轮对话（重点观察指代消解 / 查询改写）→ 其余工程化项

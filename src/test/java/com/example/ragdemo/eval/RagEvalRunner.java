@@ -89,9 +89,9 @@ class RagEvalRunner {
         String timeText = LocalDateTime.now().format(TIME_FMT);
 
         System.out.println("========== RAG 评测开始 ==========");
-        System.out.printf(Locale.ROOT, "题库 %d 题 | 语料 %s | topK=%d threshold=%s | chunkSize=%d overlap=%d%n",
+        System.out.printf(Locale.ROOT, "题库 %d 题 | 语料 %s | topK=%d threshold=%s | chunkSize=%d overlap=%d strategy=%s%n",
                 array.size(), corpusVersion, props.topK(), props.similarityThreshold(),
-                props.chunkSize(), props.chunkOverlap());
+                props.chunkSize(), props.chunkOverlap(), props.chunkStrategy());
         System.out.printf(Locale.ROOT, "嵌入模型=%s | LLM=%s%n", embeddingModel, chatModel);
 
         List<Result> results = new ArrayList<>();
@@ -237,8 +237,9 @@ class RagEvalRunner {
         sb.append("- 运行时间：").append(timeText).append('\n');
         sb.append("- 语料版本：").append(corpusVersion).append('\n');
         sb.append(String.format(Locale.ROOT,
-                "- 参数：`top-k`=%d，`similarity-threshold`=%s，`chunk-size`=%d，`chunk-overlap`=%d%n",
-                props.topK(), props.similarityThreshold(), props.chunkSize(), props.chunkOverlap()));
+                "- 参数：`top-k`=%d，`similarity-threshold`=%s，`chunk-size`=%d，`chunk-overlap`=%d，`chunk-strategy`=%s%n",
+                props.topK(), props.similarityThreshold(), props.chunkSize(), props.chunkOverlap(),
+                props.chunkStrategy()));
         sb.append("- 模型：embedding=").append(embeddingModel).append("，chat=").append(chatModel).append('\n');
         sb.append(String.format(Locale.ROOT,
                 "- 汇总（可答 %d / 不可答 %d）：检索命中率 %s｜要点覆盖率 %s｜答对率 %s｜引用支撑率 %s｜拒答正确率 %s｜误拒率 %s｜平均耗时 %d ms%n%n",
@@ -280,6 +281,7 @@ class RagEvalRunner {
                 String.valueOf(props.similarityThreshold()),
                 String.valueOf(props.chunkSize()),
                 String.valueOf(props.chunkOverlap()),
+                props.chunkStrategy(),
                 embeddingModel,
                 chatModel,
                 s.total + "（可答" + s.answerable + "/不可答" + s.negative + "）",

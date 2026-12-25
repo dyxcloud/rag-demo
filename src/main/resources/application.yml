@@ -34,9 +34,15 @@ rag:
   top-k: 4
   # 相似度低于该值的切片直接丢弃（0~1，越大越严格）
   similarity-threshold: 0.45
-  # 切片大小（token 数）与重叠量
+  # 切片大小（token 数）与重叠量：token 策略和标题策略里“小节过长时的兜底切分”都用它
   chunk-size: 400
   chunk-overlap: 50
+  # 分块策略（M3-B）：
+  #   structured（默认）：按语料类型自动选——md 按标题切、Excel 一行一片、其余（docx/pdf/html）走 token
+  #   token：全部固定 token 切分（旧基线，做对比实验时用）
+  #   heading：只对 md 按标题切；row：只对 Excel 行级
+  # 改这里之后必须重建索引（POST /api/index），否则向量库里还是旧切片
+  chunk-strategy: structured
   # 知识库文档位置：放项目根目录 docs/ 下，不打包进 jar，相对启动目录读取
   #   更换语料目录直接改这里即可，不需要启动参数；支持绝对路径，例如：
   #     docs-location: file:D:/corpus/docs/**

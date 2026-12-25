@@ -19,6 +19,7 @@ public record RagProperties(
         double similarityThreshold,
         int chunkSize,
         int chunkOverlap,
+        String chunkStrategy,
         String docsLocation,
         String storePath,
         String systemPrompt,

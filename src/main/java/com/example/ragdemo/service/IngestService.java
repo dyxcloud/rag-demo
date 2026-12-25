@@ -1,13 +1,13 @@
 package com.example.ragdemo.service;
 
 import com.example.ragdemo.config.RagProperties;
+import com.example.ragdemo.service.chunk.ChunkStrategyRouter;
 import com.example.ragdemo.service.parser.DocumentParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.core.io.Resource;
@@ -45,6 +45,8 @@ public class IngestService {
     private final SimpleVectorStore vectorStore;
     private final RagProperties props;
     private final List<DocumentParser> parsers;
+    /** 分块策略路由（M3-B）：按 rag.chunk-strategy 与文档类型选 token / heading / row */
+    private final ChunkStrategyRouter chunker;
     /** 当前是否正在重建索引：供 /api/status 展示、前端禁用按钮，避免重复触发 */
     private final AtomicBoolean indexing = new AtomicBoolean(false);
 
@@ -54,6 +56,7 @@ public class IngestService {
         this.vectorStore = vectorStore;
         this.props = props;
         this.parsers = parsers;
+        this.chunker = ChunkStrategyRouter.from(props);
     }
 
     /**
@@ -98,16 +101,8 @@ public class IngestService {
             throw new IllegalStateException("没有找到任何文档，请检查 rag.docs-location 配置：" + props.docsLocation());
         }
 
-        // 1) 切片器：按 token 切，保留重叠，避免一句话被切断后语义丢失
-        TokenTextSplitter splitter = TokenTextSplitter.builder()
-                .withChunkSize(props.chunkSize())
-                .withChunkOverlap(props.chunkOverlap())
-                .withMinChunkSizeChars(30)
-                .withMinChunkLengthToEmbed(5)
-                .withMaxNumChunks(10_000)
-                .withKeepSeparator(true)
-                .build();
-
+        // 1) 分块策略：由 ChunkStrategyRouter 按 rag.chunk-strategy 配置和文档类型选择
+        //    （token 固定切片 / heading 按标题 / row 工单行级 / structured 按类型自动选）
         List<Document> chunks = new ArrayList<>();
         int parsedFiles = 0;
         int rawDocCount = 0;
@@ -136,9 +131,12 @@ public class IngestService {
                 }
 
                 int before = chunks.size();
+                String strategyName = "";
                 for (Document rawDoc : raw) {
                     // 3) 切片：逐个原始 Document 单独切，避免不同工单混到一个切片里
-                    List<Document> split = splitter.apply(List.of(rawDoc));
+                    //    具体怎么切由策略决定（token / 按标题 / 行级）
+                    strategyName = chunker.strategyNameFor(rawDoc);
+                    List<Document> split = chunker.chunk(rawDoc);
                     for (Document d : split) {
                         // 4) 打上来源元数据：source + chunk_index，后面回答时才能引用出处；
                         //    parser 写入的 type / sheet / row 等元数据保留下来
@@ -154,8 +152,8 @@ public class IngestService {
                 }
                 parsedFiles++;
                 rawDocCount += raw.size();
-                log.info("已解析 {} -> {} 篇原始文档 -> {} 个切片（类型：{}）",
-                        source, raw.size(), chunks.size() - before, extension);
+                log.info("已解析 {} -> {} 篇原始文档 -> {} 个切片（类型：{}，策略：{}）",
+                        source, raw.size(), chunks.size() - before, extension, strategyName);
             } catch (Exception ex) {
                 // 单个文件解析失败不阻断整次建库，记录错误后继续处理其他语料
                 failedFiles++;
@@ -209,8 +207,9 @@ public class IngestService {
         }
         vectorStore.save(file);
 
-        log.info("建库完成：解析文件 {} 个（原始文档 {} 篇），切片 {} 个，跳过不支持 {} 个 / 空内容 {} 个 / 解析失败 {} 个，已保存到 {}",
-                parsedFiles, rawDocCount, chunks.size(), skippedUnsupported, skippedEmpty, failedFiles, file.getAbsolutePath());
+        log.info("建库完成（分块策略：{}）：解析文件 {} 个（原始文档 {} 篇），切片 {} 个，跳过不支持 {} 个 / 空内容 {} 个 / 解析失败 {} 个，已保存到 {}",
+                chunker.mode(), parsedFiles, rawDocCount, chunks.size(), skippedUnsupported, skippedEmpty, failedFiles,
+                file.getAbsolutePath());
         return chunks.size();
     }
 

@@ -60,6 +60,7 @@ public class RagController {
         result.put("similarityThreshold", props.similarityThreshold());
         result.put("chunkSize", props.chunkSize());
         result.put("chunkOverlap", props.chunkOverlap());
+        result.put("chunkStrategy", props.chunkStrategy());
         result.put("docsLocation", props.docsLocation());
         result.put("storePath", props.storePath());
         return result;
