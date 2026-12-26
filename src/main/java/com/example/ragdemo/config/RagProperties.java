@@ -15,6 +15,7 @@ import java.time.Duration;
  */
 @ConfigurationProperties(prefix = "rag")
 public record RagProperties(
+        String vectorStore,
         int topK,
         double similarityThreshold,
         int chunkSize,
@@ -23,5 +24,9 @@ public record RagProperties(
         String docsLocation,
         String storePath,
         String systemPrompt,
-        Duration streamTimeout) {
+        Duration streamTimeout,
+        /** 建库时每批 embedding 之间的等待间隔：连续无间隔打接口容易触发 TPM 限流（429 Throttling.AllocationQuota） */
+        Duration embedBatchInterval,
+        /** 单批 embedding 遇到限流（429）时的最大重试次数（指数退避 5s→10s→20s→40s→60s） */
+        int embedMaxRetries) {
 }

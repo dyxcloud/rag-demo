@@ -4,6 +4,13 @@ server:
 spring:
   application:
     name: rag-demo
+  # M5：pgvector 持久化向量库所在数据库（本机 Docker 容器 rag-pgvector，见 README「向量库」一节）
+  datasource:
+    url: jdbc:postgresql://localhost:5432/ragdemo
+    username: rag
+    # 本地学习环境口令，与启动容器的 POSTGRES_PASSWORD 一致；不要用于任何真实环境
+    password: ragdemo_local
+    driver-class-name: org.postgresql.Driver
   mvc:
     async:
       # SSE 长连接的整体上限，避免容器默认 30s 把仍在输出的长回答切断
@@ -35,6 +42,11 @@ spring:
         dimensions: 1024
 
 rag:
+  # 向量库实现（M5）：
+  #   pgvector（默认）：PostgreSQL + pgvector 扩展，数据落库，重启不丢，可按 source 删除做增量
+  #   simple：内存 + JSON 文件（旧实现，保留用于对照，不依赖数据库）
+  # 切换后必须 POST /api/index 重建索引
+  vector-store: pgvector
   # 每次检索召回多少个切片
   top-k: 4
   # 相似度低于该值的切片直接丢弃（0~1，越大越严格）
@@ -61,6 +73,11 @@ rag:
   store-path: ./data/vector-store.json
   # 流式输出时相邻两个事件的最大等待时间，超时则终止并返回 failed 事件
   stream-timeout: 60s
+  # 建库时每批 embedding 之间的间隔：不节流连续打接口会触发百炼 TPM 限流（429 Throttling.AllocationQuota）
+  # 全量 1600+ 切片、每批 10 条时，300ms 间隔约多花 50s；设 0 表示不间隔（不推荐）
+  embed-batch-interval: 300ms
+  # 单批遇到 429 限流时的最大重试次数；重试间隔按 5s、10s、20s、40s、60s 指数退避
+  embed-max-retries: 5
   # 系统提示词：约束模型“只依据资料回答”
   system-prompt: |
     你是一个严谨的企业知识库助手。规则：

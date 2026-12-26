@@ -86,7 +86,21 @@ ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT);
 - 改 `rag.top-k` / `rag.similarity-threshold` 直接重跑；改 `chunk-*` 或 embedding 模型必须先 `POST /api/index` 重建。
 - 换 embedding 模型后旧阈值（如 0.45）作废，需重新扫描；`data/vector-store.json` 与当前模型必须一致，否则评测结果无意义。
 - 判分口径：`mustInclude` 每组同义关键词命中即算该点命中；匹配前统一归一化（去空白/标点/Markdown 符号、全半角）；拒答命中「未找到/未提及/无法确认…」等话术或 `hitCount=0`。
-- 演示页 `static/stream.html` 顶部调试面板调用 `GET /api/status`（模型、chunkCount=vector-store.json 顶层 key 数、rag 参数、indexing），并提供手动 `POST /api/index` 按钮（确认弹窗 + 建库中禁用）；`IngestService.isIndexing()` 用 `AtomicBoolean` 维护。
+- 演示页 `static/stream.html` 顶部调试面板调用 `GET /api/status`（模型、vectorStore、chunkCount、rag 参数、indexing），并提供手动 `POST /api/index` 按钮（确认弹窗 + 建库中禁用）；`IngestService.isIndexing()` 用 `AtomicBoolean` 维护。chunkCount 在 pgvector 模式下来自 `SELECT count(*)`，simple 模式下读 `vector-store.json` 顶层 key 数（M5 起默认 pgvector）。
+
+## pgvector 向量库（M5，2026-12-26）
+
+- `rag.vector-store` 二选一：`pgvector`（默认）/ `simple`；`RagConfig` 用 `@ConditionalOnProperty` 分别建 `PgVectorStore` / `SimpleVectorStore`，`IngestService` 只依赖 `VectorStore` 接口，内部按 `instanceof PgVectorStore` 分叉。
+- Spring AI 2.1.0 `PgVectorStore.builder(jdbcTemplate, embeddingModel)` 必须配 `.dimensions(1024).distanceType(COSINE_DISTANCE).indexType(HNSW).initializeSchema(true)`；`initializeSchema` **默认 false**，不打开不会建表（后续报 `relation "vector_store" does not exist`）。
+- 启动自动 `CREATE EXTENSION vector / hstore / "uuid-ossp"`，建表 `vector_store(id uuid primary key default uuid_generate_v4(), content text, metadata json, embedding vector(1024))`，HNSW 索引 `spring_ai_vector_index (embedding vector_cosine_ops)`。`metadata` 列官方是 `json` 不是 `jsonb`，过滤时内部转 `metadata::jsonb @@ '...'::jsonpath`。
+- **清空坑**：pgvector 的过滤删除会把表达式翻译成 JSONPath，`nin("source", List.of())` 生成非法 `!( )` → 不能沿用 simple 的清空写法；pgvector 模式用 `TRUNCATE TABLE vector_store`，simple 模式保留 NIN。`currentChunkCount()`：pgvector 走 `SELECT count(*)`，simple 读 JSON 顶层 key 数。只有 simple 需要 `save(json)` 落盘。
+- 相似度口径与 simple 一致：`score = 1 - cosine_distance`，阈值条件 `distance < 1 - threshold`（0.45 → 0.55），可同基线对比。
+- 依赖：`spring-ai-pgvector-store`（spring-ai-bom 管版本）+ `spring-boot-starter-jdbc` + `org.postgresql:postgresql`；`application.yml` 的 `spring.datasource.*` 指向 `jdbc:postgresql://localhost:5432/ragdemo`（用户 `rag`）。simple 模式也需要这组依赖，只是不真正查询数据库。
+- Docker：容器 `rag-pgvector`（镜像 `pgvector/pgvector:pg17`，`-p 5432:5432`，数据卷 `rag_pgvector_data`）；Docker Desktop 装在 `%LOCALAPPDATA%\Programs\DockerDesktop\resources\bin`，若终端找不到 `docker` 命令就把该目录加到 PATH 或写全路径。`docker exec rag-pgvector psql -U rag -d ragdemo -c "\d vector_store"` 可看表结构。
+- `RagEvalRunner` 不再检查 `vector-store.json`，改用 `ingestService.currentChunkCount() == 0` 判断是否已建库（两种后端通用）。
+- **建库限流（2026-12-27）**：百炼 `429 Throttling.AllocationQuota / Allocated quota exceeded` 是每分钟 token（TPM）限流，不是额度用尽；一般 1 分钟内恢复。`rag.embed-batch-interval`（默认 300ms，每批后 sleep）+ `rag.embed-max-retries`（默认 5，5s→10s→20s→40s→60s 退避，只对 429/Throttling/rate limit 重试）；`reindex()` 失败（重试耗尽或其它异常）会 `clearVectorStore()` 防止留下半截数据。判断限流看异常 message 是否含 429 / Throttling / Allocated quota / rate limit / too many requests（沿 cause 链，最多 10 层）。
+- **检索连接 reset 不等于失败**：日志 `WARN ... r.netty.http.client.HttpClientConnect ... java.net.SocketException: Connection reset` + 请求很慢但最终成功，是到 `dashscope.aliyuncs.com:443` 的 TCP 连接瞬时断开（空闲 keep-alive 被回收/网络抖动，直连无代理），Spring AI 客户端内置重试兜住。2026-12-27 重建后首次 `/api/ask` 耗时 23.8s（15:15:36.821→15:16:00.580，15:15:58 reset），随后连测 3 次 1498~1636ms 正常。向量检索耗时绝大部分是 query embedding 网络调用，pgvector SQL 毫秒级。若高频复发再考虑连接池空闲回收（`maxIdleTime`）。
+- **1674 切片** 是 2026-12-27 pgvector 全量重建的最终数（不是 1677）。评测结果：命中 95.5% / 覆盖 93.2% / 答对 90.9% / 拒答 100% / 误拒 4.5% / 平均 1254ms，与 JSON 基线吻合；引用支撑率 61.0% vs 68.2%（按既定结论不作对比指标，受 topK/并列命中影响）。
 
 ## 调参优先级
 

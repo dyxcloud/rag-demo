@@ -14,8 +14,14 @@ import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
 import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.ai.vectorstore.pgvector.PgVectorStore;
+import org.springframework.ai.vectorstore.pgvector.PgVectorStore.PgDistanceType;
+import org.springframework.ai.vectorstore.pgvector.PgVectorStore.PgIndexType;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.File;
 import java.io.IOException;
@@ -45,12 +51,40 @@ public class RagConfig {
             """;
 
     /**
+     * 向量库 Bean（M5，按 rag.vector-store 二选一）。
+     *
+     * <p>pgvector：数据存在 PostgreSQL 表 vector_store 里（id uuid / content text / metadata json /
+     * embedding vector(1024)），服务重启不用重新 embedding；建表与 HNSW 索引由
+     * {@code initializeSchema(true)} 在启动时自动完成。距离算子用余弦（COSINE_DISTANCE，对应 {@code <=>}），
+     * 与 SimpleVectorStore 的余弦相似度口径一致，方便对照检索结果。</p>
+     *
+     * <p>HNSW 是近似最近邻索引：建索引后召回是近似的，极端情况下排序可能和暴力检索略有差异；
+     * 学习阶段需要完全精确时可把 indexType 改成 NONE（全表扫描）。</p>
+     */
+    @Bean
+    @ConditionalOnProperty(name = "rag.vector-store", havingValue = "pgvector", matchIfMissing = true)
+    public PgVectorStore pgVectorStore(JdbcTemplate jdbcTemplate,
+                                       EmbeddingModel embeddingModel,
+                                       @Value("${spring.ai.dashscope.embedding.dimensions:1024}") int dimensions) {
+        PgVectorStore store = PgVectorStore.builder(jdbcTemplate, embeddingModel)
+                .dimensions(dimensions)
+                .distanceType(PgDistanceType.COSINE_DISTANCE)
+                .indexType(PgIndexType.HNSW)
+                .initializeSchema(true)
+                .build();
+        log.info("向量库：pgvector（表 {}，维度 {}，距离 COSINE，索引 HNSW）",
+                PgVectorStore.DEFAULT_TABLE_NAME, dimensions);
+        return store;
+    }
+
+    /**
      * SimpleVectorStore 是内存向量库，适合 demo。
      * 这里额外做了一件事：启动时如果本地已有向量文件，直接 load，
      * 避免每次重启都重新调用 Embedding 接口（既慢又费钱）。
      */
     @Bean
-    public SimpleVectorStore vectorStore(EmbeddingModel embeddingModel, RagProperties props) throws IOException {
+    @ConditionalOnProperty(name = "rag.vector-store", havingValue = "simple")
+    public SimpleVectorStore simpleVectorStore(EmbeddingModel embeddingModel, RagProperties props) throws IOException {
         SimpleVectorStore store = SimpleVectorStore.builder(embeddingModel).build();
         File file = new File(props.storePath());
         if (file.exists() && file.length() > 0) {

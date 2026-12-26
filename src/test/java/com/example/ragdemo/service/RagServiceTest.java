@@ -34,8 +34,8 @@ import static org.mockito.Mockito.when;
 class RagServiceTest {
 
     private static final RagProperties PROPS = new RagProperties(
-            4, 0.45, 400, 50, "structured", "classpath:docs/*.md", "./data/vector-store.json",
-            "只依据参考资料回答。", Duration.ofSeconds(5));
+            "pgvector", 4, 0.45, 400, 50, "structured", "classpath:docs/*.md", "./data/vector-store.json",
+            "只依据参考资料回答。", Duration.ofSeconds(5), Duration.ZERO, 0);
 
     private VectorStore vectorStore;
     private ChatModel chatModel;

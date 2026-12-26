@@ -110,6 +110,23 @@
             <artifactId>spring-ai-vector-store</artifactId>
         </dependency>
 
+        <!-- M5：pgvector 持久化向量库（PgVectorStore 实现，通过 JdbcTemplate 访问 PostgreSQL） -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-pgvector-store</artifactId>
+        </dependency>
+
+        <!-- JdbcTemplate / DataSource 自动配置 + PostgreSQL 驱动 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
         <!--
           ChatClient（统一的大模型调用门面）。
           必须显式声明：它是 starter 里的 optional 依赖，Maven 不会传递给你，

@@ -54,6 +54,7 @@ public class RagController {
         result.put("chatModel", environment.getProperty("spring.ai.dashscope.chat.options.model", "?"));
         result.put("embeddingModel", environment.getProperty("spring.ai.dashscope.embedding.model", "?"));
         result.put("embeddingDimensions", environment.getProperty("spring.ai.dashscope.embedding.dimensions", "-"));
+        result.put("vectorStore", props.vectorStore());
         result.put("chunkCount", ingestService.currentChunkCount());
         result.put("indexing", ingestService.isIndexing());
         result.put("topK", props.topK());

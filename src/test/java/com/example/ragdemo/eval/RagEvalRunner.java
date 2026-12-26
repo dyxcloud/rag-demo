@@ -3,6 +3,7 @@ package com.example.ragdemo.eval;
 import com.example.ragdemo.api.dto.AskResponse;
 import com.example.ragdemo.api.dto.Citation;
 import com.example.ragdemo.config.RagProperties;
+import com.example.ragdemo.service.IngestService;
 import com.example.ragdemo.service.RagService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,6 +56,9 @@ class RagEvalRunner {
     private RagService ragService;
 
     @Autowired
+    private IngestService ingestService;
+
+    @Autowired
     private RagProperties props;
 
     @Autowired
@@ -70,10 +74,10 @@ class RagEvalRunner {
         if (apiKey == null || apiKey.isBlank()) {
             throw new IllegalStateException("未读取到 DASHSCOPE_API_KEY，请先在终端 / IDEA 运行环境配置后再评测");
         }
-        Path store = Path.of(props.storePath());
-        if (!Files.exists(store) || Files.size(store) == 0) {
-            throw new IllegalStateException("向量库不存在或为空：" + store.toAbsolutePath()
-                    + "。请先启动应用并执行 POST /api/index 建库");
+        // 向量库可能是 pgvector（查表）或 simple（读 JSON 文件），统一用 currentChunkCount 判断是否已建库
+        if (ingestService.currentChunkCount() == 0) {
+            throw new IllegalStateException("向量库为空（当前实现：" + props.vectorStore()
+                    + "）。请先启动应用并执行 POST /api/index 建库");
         }
 
         ObjectMapper mapper = new ObjectMapper();

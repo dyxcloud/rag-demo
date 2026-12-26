@@ -6,7 +6,7 @@
 
 ```
 建库（离线，只跑一次）
-  外部 docs/ → 多语料解析（md/Excel/Tika）→ 按 token 切片 → Embedding 向量化 → 存入向量库 → 落盘 JSON
+  外部 docs/ → 多语料解析（md/Excel/Tika）→ 按标题/行/token 切片 → Embedding 向量化 → 存入向量库（pgvector 表 vector_store，默认；可切回 SimpleVectorStore + JSON）
 
 问答（在线，每次请求）
   问题 → VectorStoreDocumentRetriever 检索 TopK
@@ -22,7 +22,7 @@
 src/main/java/com/example/ragdemo/
 ├── RagDemoApplication.java        启动类
 ├── config/
-│   ├── RagConfig.java             向量库 / RAG Advisor / ChatClient 三个 Bean
+│   ├── RagConfig.java             向量库（pgvector / simple 条件装配）/ RAG Advisor / ChatClient Bean
 │   └── RagProperties.java         绑定 application.yml 的 rag.* 配置
 ├── service/
 │   ├── IngestService.java         建库：读取 → 解析 → 切片 → 向量化 → 落盘
@@ -57,6 +57,7 @@ http/                              IDEA HTTP Client 调试文件（见 http/READ
 | Spring AI | 2.1.0 | ChatClient / VectorStore / Document |
 | Spring AI Alibaba | 2.1.0.1 | DashScope 适配 |
 | JDK | 21+ | 本机 25 可跑 |
+| PostgreSQL + pgvector | 17 + 1.0.0 | Docker 容器 `rag-pgvector`（`pgvector/pgvector:pg17`），M5 持久化向量库 |
 
 **踩坑记录（必读）**：Spring AI 的 starter 不传递 optional 依赖，编译能过但打 jar 缺类。以下三个必须显式声明，否则启动就报错：
 
@@ -82,6 +83,18 @@ setx DASHSCOPE_API_KEY "sk-你的key"
 ```
 
 > 设置用户级环境变量后，必须**重新打开终端 / 完全重启 IDEA**（不是只点 Rerun），新启动的进程才能读到；已经运行的 IDEA 会继续使用旧环境。
+
+4. **本地 PostgreSQL + pgvector（M5，默认向量库）**：Docker Desktop 需先启动，再运行容器（首次会自动拉镜像）：
+
+```powershell
+docker run -d --name rag-pgvector `
+  -e POSTGRES_USER=rag -e POSTGRES_PASSWORD=ragdemo_local -e POSTGRES_DB=ragdemo `
+  -p 5432:5432 -v rag_pgvector_data:/var/lib/postgresql/data `
+  pgvector/pgvector:pg17
+```
+
+> 应用启动时会自动执行 `CREATE EXTENSION vector` 并建表 `vector_store`（`id uuid / content text / metadata json / embedding vector(1024)`）+ HNSW 余弦索引。
+> 容器没起时 `pgvector` 模式会启动失败——要么先 `docker start rag-pgvector`，要么临时把 `application.yml` 的 `rag.vector-store` 改成 `simple`（旧 JSON 模式，不需要数据库）。
 
 ## 跑起来
 
@@ -109,8 +122,8 @@ curl -X POST http://localhost:8080/api/index
 # {"chunks":9}
 ```
 
-这一步会真正调用 Embedding 接口（会产生少量费用），结果保存在 `./data/vector-store.json`。
-**之后重启不会重复调用**，除非你改了文档、想重建。
+这一步会真正调用 Embedding 接口（会产生少量费用）。`rag.vector-store=pgvector`（默认）时写入 PostgreSQL 表 `vector_store`，写入即持久化；切到 `simple` 时保存在 `./data/vector-store.json`。
+**之后重启不会重复调用**，除非你改了文档、想重建（重建会先 `TRUNCATE` 清空再写入）。
 
 ### 2) 提问
 
@@ -169,7 +182,7 @@ data: {"answer":"拼接后的完整回答……"}
 - 实现上复用同一个 `RetrievalAugmentationAdvisor`：`ChatClient...stream().chatClientResponse()` 的每个 chunk 都带着本次召回的 context，第一个 chunk 到达时先发 `citations`，后续文本作为 `delta` 推送。
 - 响应头显式带 `Content-Type: text/event-stream;charset=UTF-8`（`RagController` 里 `response.setCharacterEncoding("UTF-8")`），否则 IDEA HTTP Client 等客户端会按 ISO-8859-1 解码中文导致乱码。
 - 想直观看到逐字输出效果：启动后打开 <http://localhost:8080/>（自动跳到 `/stream.html`，也可直接访问 `/stream.html`，页面文件 `src/main/resources/static/stream.html`），页面用 `fetch` + `ReadableStream` 解析 SSE 并实时渲染，同时显示每个事件的到达时间线。
-- 页面顶部「调试信息」卡片调用 `GET /api/status`，展示：对话模型 / 向量模型（维度）、当前向量库切片数、`top-k`、`similarity-threshold`、`chunk-size`、`chunk-overlap`、建库状态、`docs-location`、`store-path`；「手动重建索引」按钮等价于 `POST /api/index`（会调用 Embedding、消耗额度，点击前有确认弹窗；建库中按钮禁用，完成后自动刷新切片数）。
+- 页面顶部「调试信息」卡片调用 `GET /api/status`，展示：对话模型 / 向量模型（维度）、向量库类型（pgvector / simple）、当前向量库切片数、`top-k`、`similarity-threshold`、`chunk-size`、`chunk-overlap`、分块策略、建库状态、`docs-location`、`store-path`；「手动重建索引」按钮等价于 `POST /api/index`（会调用 Embedding、消耗额度，点击前有确认弹窗；建库中按钮禁用，完成后自动刷新切片数）。
   - 命令行查看：`curl http://localhost:8080/api/status`
 
 ### 5) 验证「会拒答」
@@ -220,7 +233,7 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
 
 ## 已知限制（这是 demo，不是生产）
 
-- 向量库在内存 + JSON 文件，重启加载、无并发写入保护 → 生产换 **pgvector / Milvus / Elasticsearch**
+- 向量库默认已换为 PostgreSQL + pgvector（持久化、可按 `source` 删除）；仍保留 `simple`（内存 + JSON，无并发写入保护）仅作对照 → 生产可再评估 **Milvus / Elasticsearch**
 - 只有向量检索，没有关键词检索 → 生产用 **BM25 + 向量混合检索 + RRF 融合**
 - 切片按固定 token 数，不看文档结构 → 可改为按标题层级切
 - 没有多轮对话、没有鉴权
@@ -237,11 +250,11 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
 | M3-C TopK / 阈值调参 | **已完成** | 扫 topK {2,4}×阈值 {0.42,0.45,0.47,0.50}，五组检索命中率恒 95.5%；4/0.45 可复现（两次完全一致）；保留 4/0.45 基线，结论见 `test-result.md`「M3-C 实验结论」 |
 | M3-D 重排 | **已列入主线必做，待做** | 定位为「实践验证 + 原理讲解」：大召回 + rerank → topN，评测只要求基准不下降；记录延迟与调用成本 |
 | M4 最小评测集 | **基础设施已完成** | 28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表；**基线待用户重建索引后手动跑** |
-| M5 增强检索与工程化 | **进行中：pgvector** | Docker 部署 pgvector 中；之后增量/去重、混合检索、多轮 |
+| M5 增强检索与工程化 | **进行中：pgvector 持久化已完成** | 重建 1674 切片；评测主要指标与 JSON 基线一致（命中 95.5% / 覆盖 93.2% / 答对 90.9% / 拒答 100%，见 `test-result.md` 2026-12-27 行）；待做元数据过滤 / 按 source 删除 → 增量/去重 → 混合检索 → 多轮 |
 
 ## 下一步练习（建议顺序，与 `.agents/PROJECT_PLAN.md` 的 M 路线对齐）
 
-1. **M5 pgvector 持久化（当前主线）**：Docker 部署 PostgreSQL + pgvector → Spring AI 接入 `PGvectorStore`（1024 维、HNSW）+ 元数据过滤 + 按 `source` 删除；验证与 JSON 库检索结果一致
+1. **M5 pgvector 持久化（已完成）**：PostgreSQL + pgvector 表 `vector_store`（1024 维、HNSW）；重建 1674 切片，评测与 JSON 基线一致 → 下一步做元数据过滤 / 按 `source` 删除验证
 2. **M5 增量入库**：文件哈希 manifest → 只对新增/修改文件重新 embedding，删除文件同步删向量
 3. **M3-D 重排（主线必做）**：大召回 + rerank → topN；只要求基准不下降，输出延迟与成本对比 + 能讲清 bi-encoder / cross-encoder 区别
 4. **M5 其余按需**：混合检索（BM25 + 向量 + RRF）→ 多轮对话（指代消解 / 查询改写）→ 限流 / Token 统计

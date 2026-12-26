@@ -9,9 +9,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
+import org.springframework.ai.vectorstore.pgvector.PgVectorStore;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.UriUtils;
 
@@ -39,10 +42,18 @@ public class IngestService {
 
     private static final Logger log = LoggerFactory.getLogger(IngestService.class);
 
+    /** 每批遇到限流后的首次退避等待 */
+    private static final long RETRY_BASE_DELAY_MS = 5_000L;
+    /** 退避等待上限 */
+    private static final long RETRY_MAX_DELAY_MS = 60_000L;
+
     /** qwen3.7-text-embedding-flash 单次请求最多 20 条文本；按 10 条分批更稳妥，也方便进度输出 */
     private static final int EMBED_BATCH_SIZE = 10;
 
-    private final SimpleVectorStore vectorStore;
+    /** 向量库接口：底层是 SimpleVectorStore（JSON 文件）还是 PgVectorStore（PostgreSQL），由配置决定 */
+    private final VectorStore vectorStore;
+    /** pgvector 模式下清空表 / 统计切片数用；SimpleVectorStore 模式只会注入但不会真正连库 */
+    private final JdbcTemplate jdbcTemplate;
     private final RagProperties props;
     private final List<DocumentParser> parsers;
     /** 分块策略路由（M3-B）：按 rag.chunk-strategy 与文档类型选 token / heading / row */
@@ -50,10 +61,12 @@ public class IngestService {
     /** 当前是否正在重建索引：供 /api/status 展示、前端禁用按钮，避免重复触发 */
     private final AtomicBoolean indexing = new AtomicBoolean(false);
 
-    public IngestService(SimpleVectorStore vectorStore,
+    public IngestService(VectorStore vectorStore,
+                         JdbcTemplate jdbcTemplate,
                          RagProperties props,
                          List<DocumentParser> parsers) {
         this.vectorStore = vectorStore;
+        this.jdbcTemplate = jdbcTemplate;
         this.props = props;
         this.parsers = parsers;
         this.chunker = ChunkStrategyRouter.from(props);
@@ -68,6 +81,16 @@ public class IngestService {
         indexing.set(true);
         try {
             return doReindex();
+        } catch (RuntimeException | IOException ex) {
+            // 中途失败（限流重试耗尽 / 接口报错）时表里已有半截数据：
+            // 留在库里会让 /api/status 显示非 0 的切片数、检索到不完整索引，必须清掉让状态回到「未建库」
+            log.error("建库失败，清理已写入的部分切片，请排查原因后重新 POST /api/index：{}", ex.getMessage());
+            try {
+                clearVectorStore();
+            } catch (Exception cleanupEx) {
+                log.error("清理不完整的向量库失败：{}", cleanupEx.getMessage());
+            }
+            throw ex;
         } finally {
             indexing.set(false);
         }
@@ -78,10 +101,21 @@ public class IngestService {
     }
 
     /**
-     * 当前向量库里的切片条数：SimpleVectorStore 的 JSON 顶层就是 id -> 内容 的 map。
+     * 当前向量库里的切片条数：
+     * pgvector 走 SELECT count(*)；SimpleVectorStore 读 JSON 顶层（id -> 内容 的 map）的键数。
      * 页面调试面板和评测会把这条数量和参数放在一起看，确认索引与配置是否对应。
      */
     public int currentChunkCount() {
+        if (vectorStore instanceof PgVectorStore) {
+            try {
+                Integer count = jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM " + PgVectorStore.DEFAULT_TABLE_NAME, Integer.class);
+                return count == null ? 0 : count;
+            } catch (Exception ex) {
+                log.warn("统计 pgvector 切片数失败：{}", ex.getMessage());
+                return 0;
+            }
+        }
         File file = new File(props.storePath());
         if (!file.exists() || file.length() == 0) {
             return 0;
@@ -165,10 +199,9 @@ public class IngestService {
             throw new IllegalStateException("没有解析出任何可用切片，请检查 docs 目录与解析日志");
         }
 
-        // 5) 重建索引前先清空旧向量：SimpleVectorStore.add 是追加而不是覆盖，
-        //    不清空会导致重复切片；更换 embedding 模型后旧向量还会与新向量混在一起。
-        //    SimpleVectorStore 没有 clear()，用 NIN 空列表构造全匹配条件删除全部文档。
-        vectorStore.delete(new FilterExpressionBuilder().nin("source", List.<Object>of()).build());
+        // 5) 重建索引前先清空旧向量：add 是追加/按 id 覆盖，不清空会留下已删除文档的旧切片；
+        //    更换 embedding 模型或分块参数后旧向量还会与新向量混在一起。
+        clearVectorStore();
 
         // 6) 写入向量库（内部会调用 Embedding 模型），分批避免超出接口限制。
         //    全量语料可能有上万个切片，必须输出批次进度，防止长时间无输出时误判死循环/重复烧钱。
@@ -180,13 +213,7 @@ public class IngestService {
         for (int i = 0; i < totalChunks; i += EMBED_BATCH_SIZE) {
             int end = Math.min(i + EMBED_BATCH_SIZE, totalChunks);
             batchNo++;
-            try {
-                vectorStore.add(chunks.subList(i, end));
-            } catch (RuntimeException ex) {
-                log.error("向量化失败：批次 {}/{}（切片 {}~{}），已处理 {}/{}，原因：{}",
-                        batchNo, batchCount, i + 1, end, i, totalChunks, ex.getMessage());
-                throw ex;
-            }
+            addBatchWithRetry(chunks.subList(i, end), batchNo, batchCount, i, end, totalChunks);
             int processed = end;
             // 第 1 批、每 10 批、以及最后一批输出进度（含百分比、用时、预计剩余时间）
             if (batchNo == 1 || batchNo % 10 == 0 || processed == totalChunks) {
@@ -197,20 +224,104 @@ public class IngestService {
                         processed, totalChunks, String.format(Locale.ROOT, "%.1f", processed * 100.0 / totalChunks),
                         batchNo, batchCount, elapsedSec, etaSec);
             }
+            // 批间节流：连续无间隔请求容易撞百炼 TPM 限流（429 Throttling.AllocationQuota），
+            // 间隔由 rag.embed-batch-interval 控制，最后一批后面不用等
+            if (processed < totalChunks) {
+                sleepMs(props.embedBatchInterval().toMillis());
+            }
         }
 
-        // 7) 落盘，下次启动直接复用
-        File file = new File(props.storePath());
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            throw new IOException("无法创建向量库目录：" + parent.getAbsolutePath());
+        // 7) 收尾：SimpleVectorStore 需要手动落盘（JSON 文件），pgvector 写入即持久化
+        if (vectorStore instanceof SimpleVectorStore simple) {
+            // 语法说明：`instanceof SimpleVectorStore simple` 是 JDK 16 模式匹配，
+            // 判断为真时直接把对象绑定成变量 simple，省去再写一次 (SimpleVectorStore) 强转
+            File file = new File(props.storePath());
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("无法创建向量库目录：" + parent.getAbsolutePath());
+            }
+            simple.save(file);
+            log.info("建库完成（分块策略：{}，向量库：simple）：解析文件 {} 个（原始文档 {} 篇），切片 {} 个，跳过不支持 {} 个 / 空内容 {} 个 / 解析失败 {} 个，已保存到 {}",
+                    chunker.mode(), parsedFiles, rawDocCount, chunks.size(), skippedUnsupported, skippedEmpty, failedFiles,
+                    file.getAbsolutePath());
+        } else {
+            log.info("建库完成（分块策略：{}，向量库：pgvector，表 {}）：解析文件 {} 个（原始文档 {} 篇），切片 {} 个，跳过不支持 {} 个 / 空内容 {} 个 / 解析失败 {} 个",
+                    chunker.mode(), PgVectorStore.DEFAULT_TABLE_NAME, parsedFiles, rawDocCount, chunks.size(),
+                    skippedUnsupported, skippedEmpty, failedFiles);
         }
-        vectorStore.save(file);
-
-        log.info("建库完成（分块策略：{}）：解析文件 {} 个（原始文档 {} 篇），切片 {} 个，跳过不支持 {} 个 / 空内容 {} 个 / 解析失败 {} 个，已保存到 {}",
-                chunker.mode(), parsedFiles, rawDocCount, chunks.size(), skippedUnsupported, skippedEmpty, failedFiles,
-                file.getAbsolutePath());
         return chunks.size();
+    }
+
+    /**
+     * 清空向量库：pgvector 直接 TRUNCATE，SimpleVectorStore 用 NIN 空列表全量删除。
+     * 两条路径都用于「重建前清空」和「重建中途失败时清理半截数据」。
+     */
+    private void clearVectorStore() {
+        if (vectorStore instanceof PgVectorStore) {
+            // PgVectorStore 的过滤删除会翻译成 JSONPath，NIN 空列表会生成非法表达式 "!( )"，
+            // 全量清空直接用 TRUNCATE（比 DELETE 快，HNSW 索引仍保留）
+            jdbcTemplate.execute("TRUNCATE TABLE " + PgVectorStore.DEFAULT_TABLE_NAME);
+            log.info("已清空 pgvector 表 {}", PgVectorStore.DEFAULT_TABLE_NAME);
+        } else {
+            // SimpleVectorStore 没有 clear()，用 NIN 空列表构造全匹配条件删除全部文档。
+            vectorStore.delete(new FilterExpressionBuilder().nin("source", List.<Object>of()).build());
+        }
+    }
+
+    /**
+     * 写入一批切片：遇到百炼限流（HTTP 429 / Throttling.*）时按指数退避重试，
+     * 其它异常或重试次数耗尽时记录批次与切片范围后抛出。
+     */
+    private void addBatchWithRetry(List<Document> batch, int batchNo, int batchCount,
+                                   int from, int to, int totalChunks) {
+        int maxRetries = Math.max(0, props.embedMaxRetries());
+        long delayMs = RETRY_BASE_DELAY_MS;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                vectorStore.add(batch);
+                return;
+            } catch (RuntimeException ex) {
+                if (!isRateLimitError(ex) || attempt > maxRetries) {
+                    log.error("向量化失败：批次 {}/{}（切片 {}~{}），已处理 {}/{}，尝试 {} 次，原因：{}",
+                            batchNo, batchCount, from + 1, to, from, totalChunks, attempt, ex.getMessage());
+                    throw ex;
+                }
+                log.warn("向量化触发限流：批次 {}/{}（切片 {}~{}），第 {}/{} 次重试，{} ms 后重试，原因：{}",
+                        batchNo, batchCount, from + 1, to, attempt, maxRetries, delayMs, ex.getMessage());
+                sleepMs(delayMs);
+                delayMs = Math.min(delayMs * 2, RETRY_MAX_DELAY_MS);
+            }
+        }
+    }
+
+    /** 沿异常 cause 链判断是否百炼限流：429 / Throttling.* / Allocated quota / rate limit */
+    private static boolean isRateLimitError(Throwable error) {
+        int depth = 0;
+        for (Throwable cur = error; cur != null && depth < 10; cur = cur.getCause(), depth++) {
+            String message = cur.getMessage();
+            if (message == null) {
+                continue;
+            }
+            String lower = message.toLowerCase(Locale.ROOT);
+            if (message.contains("429") || lower.contains("throttling")
+                    || lower.contains("allocated quota") || lower.contains("rate limit")
+                    || lower.contains("too many requests")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void sleepMs(long millis) {
+        if (millis <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("建库被中断", ex);
+        }
     }
 
     private List<Resource> resolveDocs() throws IOException {

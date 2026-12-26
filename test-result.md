@@ -76,3 +76,4 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="chunk400 topk4 thr0.45"
 | 2026-12-25 15:33:07 | docs-2026-12-24 | 4 | 0.45 | 400 | 50 | token | qwen3.7-text-embedding-flash | qwen3.7-flash | 28（可答22/不可答6） | 95.5% | 93.2% | 90.9% | 70.5% | 100.0% | 4.5% | 11945 | — |
 | 2026-12-25 16:21:37 | docs-2026-12-24 | 4 | 0.45 | 400 | 50 | structured | qwen3.7-text-embedding-flash | qwen3.7-flash | 28（可答22/不可答6） | 95.5% | 93.2% | 90.9% | 68.2% | 100.0% | 4.5% | 1156 | — |
 | 2026-12-25 16:40:11 | docs-2026-12-24 | 4 | 0.45 | 400 | 50 | structured | qwen3.7-text-embedding-flash | qwen3.7-flash | 28（可答22/不可答6） | 100.0% | 100.0% | 100.0% | 69.3% | 83.3% | 0.0% | 1227 | — |
+| 2026-12-27 15:17:58 | docs-2026-12-24 | 4 | 0.45 | 400 | 50 | structured | qwen3.7-text-embedding-flash | qwen3.7-flash | 28（可答22/不可答6） | 95.5% | 93.2% | 90.9% | 61.0% | 100.0% | 4.5% | 1254 | pgvector 重建后对照（1674 切片，structured，embed 批间节流 300ms） |
