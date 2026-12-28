@@ -1,5 +1,7 @@
 package com.example.ragdemo.config;
 
+import com.alibaba.cloud.ai.dashscope.api.DashScopeApi;
+import com.example.ragdemo.service.DashScopeReranker;
 import com.example.ragdemo.service.EmptyRetrievalException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,11 +23,15 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.util.Assert;
+import org.springframework.web.client.RestClient;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * RAG 的基础设施：向量库、RetrievalAugmentationAdvisor 与装配好 Advisor 的 ChatClient。
@@ -96,25 +102,46 @@ public class RagConfig {
         return store;
     }
 
+    @Bean
+    @ConditionalOnProperty(name = "rag.rerank.enabled", havingValue = "true")
+    public DashScopeReranker dashScopeReranker(RagProperties props,
+                                              @Value("${spring.ai.dashscope.api-key}") String apiKey) {
+        RagProperties.Rerank options = props.rerank();
+        Assert.isTrue(options.candidateTopK() >= props.topK() && options.candidateTopK() <= 500,
+                "rag.rerank.candidate-top-k 必须不小于 rag.top-k，且不超过百炼的 500 条文档上限");
+        Assert.isTrue(options.timeout().isPositive(), "rag.rerank.timeout 必须大于 0");
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(options.timeout());
+        requestFactory.setReadTimeout(options.timeout());
+        DashScopeApi api = DashScopeApi.builder()
+                .baseUrl(options.baseUrl())
+                .apiKey(apiKey)
+                .restClientBuilder(RestClient.builder().requestFactory(requestFactory))
+                .build();
+        return new DashScopeReranker(api, options.model());
+    }
+
     /**
      * 用 RetrievalAugmentationAdvisor 承载 RAG 的在线链路：
-     * 用户问题 → 向量检索 → 命中片段编号/格式化 → 拼装最终用户消息 → 调用模型。
+     * 用户问题 → 向量检索 → 可选重排 → 命中片段编号/格式化 → 拼装最终用户消息 → 调用模型。
      *
      * <p>召回为空时，自定义 QueryAugmenter 会在调用模型之前抛异常，保留“空召回直接拒答、
      * 不浪费一次大模型调用”的约定；RagService 捕获异常后返回统一的拒答响应。</p>
      */
     @Bean
-    public RetrievalAugmentationAdvisor retrievalAugmentationAdvisor(VectorStore vectorStore, RagProperties props) {
+    public RetrievalAugmentationAdvisor retrievalAugmentationAdvisor(VectorStore vectorStore, RagProperties props,
+                                                                     Optional<DashScopeReranker> reranker) {
+        int candidateTopK = reranker.isPresent() ? props.rerank().candidateTopK() : props.topK();
         VectorStoreDocumentRetriever vectorRetriever = VectorStoreDocumentRetriever.builder()
                 .vectorStore(vectorStore)
-                .topK(props.topK())
+                .topK(candidateTopK)
                 .similarityThreshold(props.similarityThreshold())
                 .build();
 
         // 在检索器外面包一层日志：打印向量检索的输入 query，以及命中的片段来源与得分
         DocumentRetriever retriever = query -> {
             log.info("向量检索输入：query=[{}]（topK={}, similarityThreshold={}）",
-                    query.text(), props.topK(), props.similarityThreshold());
+                    query.text(), candidateTopK, props.similarityThreshold());
             List<Document> hits = vectorRetriever.retrieve(query);
             log.info("向量检索输出：命中 {} 个片段 -> {}", hits.size(),
                     hits.stream().map(d -> d.getMetadata().get("source") + "#"
@@ -135,10 +162,13 @@ public class RagConfig {
             return contextualAugmenter.augment(query, documents);
         };
 
-        return RetrievalAugmentationAdvisor.builder()
+        RetrievalAugmentationAdvisor.Builder advisor = RetrievalAugmentationAdvisor.builder()
                 .documentRetriever(retriever)
-                .queryAugmenter(failFastOnEmpty)
-                .build();
+                .queryAugmenter(failFastOnEmpty);
+        // Advisor 的默认 DocumentJoiner 会按向量分数排序，必须在 join 之后精排。
+        reranker.ifPresent(model -> advisor.documentPostProcessors(
+                (query, documents) -> model.rerank(query.text(), documents, props.topK())));
+        return advisor.build();
     }
 
     @Bean

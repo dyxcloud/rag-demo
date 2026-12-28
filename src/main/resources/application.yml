@@ -47,8 +47,16 @@ rag:
   #   simple：内存 + JSON 文件（旧实现，保留用于对照，不依赖数据库）
   # 切换后必须 POST /api/index 重建索引
   vector-store: pgvector
-  # 每次检索召回多少个切片
+  # 最终交给问答模型的切片数。关闭重排时也用作向量召回上限。
   top-k: 4
+  rerank:
+    # 默认启用重排。设 RAG_RERANK_ENABLED=false 跑纯向量基线。
+    enabled: true
+    model: qwen3.7-text-rerank
+    # 填 DashScope 域名或百炼工作空间专属 API Host，不带 /api/v1 路径。
+    base-url: ${RAG_RERANK_BASE_URL:${spring.ai.dashscope.base-url:https://dashscope.aliyuncs.com}}
+    candidate-top-k: 20
+    timeout: 5s
   # 相似度低于该值的切片直接丢弃（0~1，越大越严格）
   similarity-threshold: 0.45
   # 切片大小（token 数）与重叠量：token 策略和标题策略里“小节过长时的兜底切分”都用它

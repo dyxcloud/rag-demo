@@ -30,5 +30,10 @@ public record RagProperties(
         /** 建库时每批 embedding 之间的等待间隔：连续无间隔打接口容易触发 TPM 限流（429 Throttling.AllocationQuota） */
         Duration embedBatchInterval,
         /** 单批 embedding 遇到限流（429）时的最大重试次数（指数退避 5s→10s→20s→40s→60s） */
-        int embedMaxRetries) {
+        int embedMaxRetries,
+        Rerank rerank) {
+
+    // record 定义一组不可变的重排配置，Spring Boot 将 rag.rerank.* 绑定到这里。
+    public record Rerank(boolean enabled, String model, String baseUrl, int candidateTopK, Duration timeout) {
+    }
 }

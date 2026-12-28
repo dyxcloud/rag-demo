@@ -69,6 +69,12 @@ public class RagController {
         result.put("chunkCount", ingestService.currentChunkCount());
         result.put("indexing", ingestService.isIndexing());
         result.put("topK", props.topK());
+        boolean rerankEnabled = props.rerank() != null && props.rerank().enabled();
+        result.put("rerankEnabled", rerankEnabled);
+        if (rerankEnabled) {
+            result.put("rerankModel", props.rerank().model());
+            result.put("rerankCandidateTopK", props.rerank().candidateTopK());
+        }
         result.put("similarityThreshold", props.similarityThreshold());
         result.put("chunkSize", props.chunkSize());
         result.put("chunkOverlap", props.chunkOverlap());

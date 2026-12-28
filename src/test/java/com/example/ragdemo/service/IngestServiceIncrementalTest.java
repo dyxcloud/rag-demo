@@ -88,7 +88,7 @@ class IngestServiceIncrementalTest {
         RagProperties props = new RagProperties(
                 "simple", 4, 0.45, 200, 20, "structured",
                 docsLocation, storeFile.toString(), manifestFile.toString(),
-                "只依据参考资料回答。", Duration.ofSeconds(5), Duration.ZERO, 0);
+                "只依据参考资料回答。", Duration.ofSeconds(5), Duration.ZERO, 0, null);
 
         EmbeddingModel stubModel = new EmbeddingModel() {
             @Override

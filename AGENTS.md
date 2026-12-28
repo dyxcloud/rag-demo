@@ -94,12 +94,14 @@ eval/     评测：eval/questions.json(题库) + src/test/.../eval/RagEvalRunner
 - **建库 embedding 限流（2026-12-27）**：百炼返回 `HTTP 429 {"code":"Throttling.AllocationQuota","message":"Allocated quota exceeded..."}` 是 **TPM（每分钟 token）限流**，不是累计额度用尽（官方 FAQ：`Allocated quota exceeded` = 触发 TPM；额度用尽是 `insufficient_quota`；TPM/RPM 一般一分钟内恢复）。全量 1600+ 切片无间隔连打会撞限流。`IngestService`：批间按 `rag.embed-batch-interval`（默认 `300ms`）休眠节流；单批遇 429 按 `rag.embed-max-retries`（默认 5）指数退避 5s→10s→20s→40s→60s 重试；`reindex()` 失败会 `clearVectorStore()` 清掉半截数据，避免不完整索引被检索/评测误用（`/api/status` chunkCount 归 0）。
 - 评测命令：`mvn -B test -Dtest=RagEvalRunner`（可加 `-Deval.note="..."`）。评测类名不带 Test 后缀，默认 `mvn test` 不执行；每次运行在 `test-result.md` 追加一行汇总、覆盖 `test-result-detail.md`。改 `application.yml` 的 `rag.top-k` / `rag.similarity-threshold` 直接重跑即可对比。
 - `stream.html` 调试面板的「增量索引」按钮调用 `POST /api/index/incremental`，展示 `IndexReport` 统计及后端报错。索引运行时两个入口一起禁用，结束后刷新 `/api/status`。
+- **文本重排（M3-D）**：模型选 `qwen3.7-text-rerank`，当前默认开启。开启后按 `rag.rerank.candidate-top-k`（默认 20）召回，`RagConfig` 在 `RetrievalAugmentationAdvisor.documentPostProcessors` 接入精排，避开默认 `DocumentJoiner` 按向量分数重新排序的问题，按 `rag.top-k`（默认 4）输出。复用 DashScope 原生 API，按返回下标选出原 `Document`，引用 `score` 仍表示向量相似度。0 或 1 个候选跳过重排，调用失败或结果无效时回退向量顺序。用日志统计调用、耗时和百炼返回的 token 数，切换重排无需重建索引。启动和评测方法见 README。
 
 ## 七、当前状态与下一步
 
 - 已完成：M1/M2 基础链路、SSE、Advisor 主链路、M3-A 多语料解析、日志、M4 评测基础设施（28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表 + 明细）、评测基线（4/0.45，答对率 90.9%，可复现）、M3-C TopK/阈值实验（结论在 `test-result.md`）、**M3-B 分块策略代码**（`structured` 为默认，待重建索引后跑对照）、**M5 pgvector 持久化**（`rag.vector-store=pgvector`；`vector_store` 1674 切片 / 24MB，1024 维 + HNSW 余弦索引；2026-12-27 重建后评测与 JSON 基线主要指标一致：命中 95.5% / 覆盖 93.2% / 答对 90.9% / 拒答 100% / 误拒 4.5% / 1254ms；引用支撑率 68.2%→61.0%，按既定结论不作对比指标）。
-- 下一步：**增量/去重实测**（重启应用 → `POST /api/index` 全量生成 `data/index-manifest.json` → 按场景测新增/修改/删除/重复/未变，清单见 README 增量索引一节）→ M3-D 重排（主线必做，定位「实践验证+原理讲解」，验收仅要求基准不下降）→ 其余 M5 按需。评测集不再扩题。详见 `.agents/PROJECT_PLAN.md`。
+- 下一步：其余 M5 按需。评测集不再扩题。详见 `.agents/PROJECT_PLAN.md`。
 - 2026-12-27 已实跑通过 `VectorStoreFilterRunner`：source / type 过滤生效、不存在的 source 返回 0 片、按 source 删除只删该来源（1674→1671，-3）、`@Transactional` 回滚后仍 1674；仅作能力验证，不接主链路。
 - 2026-12-27 已实现增量去重（`POST /api/index/incremental`、`IndexManifestStore`、`IndexReport`、`IngestService` 重构、`IngestServiceIncrementalTest` 8 例全过、`mvn test` 共 28 例全过）；**尚未在真实 pgvector 上实跑过增量**（需先全量重建生成 manifest）。
 - 2026-12-27 记录：首次 pgvector 全量重建在约 970/1674 切片处触发百炼 429 `Throttling.AllocationQuota`（TPM 限流）中断；已加批间节流 `rag.embed-batch-interval: 300ms` + 429 指数退避重试 `rag.embed-max-retries: 5` + 失败清空半截索引；重启重建成功。
 - 已知网络现象（2026-12-27）：重建后首次 `/api/ask` 耗时 ~23.8s，日志出现 `HttpClientConnect ... SocketException: Connection reset`（直连 `dashscope.aliyuncs.com/8.140.217.18:443`），随后 **自动重试成功**；连续 3 次 `/api/ask` 1498~1636ms 稳定。属空闲 keep-alive 连接被 reset 的一次性网络事件，非 pgvector 问题；若高频出现再做连接池空闲回收（如 `maxIdleTime`）。
+- 2026-12-28 用户确认增量索引功能测试通过。M3-D 重排通过 31 例离线测试、打包与真实接口验证，28 题开关对照达到验收口径：关闭→开启，检索命中率 81.8%→86.4%，答对率 95.5%→100%，误拒率 4.5%→0%，拒答正确率均为 100%，平均耗时 1300→1521 ms。以当日关闭重排的运行作基线，详见 `test-result.md`。

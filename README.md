@@ -227,6 +227,15 @@ curl "http://localhost:8080/api/ask?q=公司的股票代码是多少"
 
 调参口诀：**先看召回对不对，再看回答好不好。** 回答错了，九成是召回没捞到正确片段。
 
+### 文本重排（M3-D）
+
+当前默认开启，同步问答和 SSE 共用同一条检索链路。跑纯向量基线时，启动前设置 `RAG_RERANK_ENABLED=false`。已有索引可直接使用。
+
+- `rag.rerank.candidate-top-k` 默认 20，向量召回仍使用 `rag.similarity-threshold`。百炼 `qwen3.7-text-rerank` 重排后取 `rag.top-k` 个片段，默认 4。
+- 继续使用 `DASHSCOPE_API_KEY`。如需使用百炼工作空间专属域名，将 `RAG_RERANK_BASE_URL` 设为对应的 API Host，例如 `https://<业务空间ID>.cn-beijing.maas.aliyuncs.com`，不带 `/api/v1`。未指定时沿用配置的 DashScope 域名，默认 `https://dashscope.aliyuncs.com`。
+- 在 `stream.html` 调试面板确认开关和候选上限。检查日志中的 `重排完成`、耗时、`totalTokens`，以及 `重排调用失败` 或 `重排结果无效`。回退时使用向量排序前 `top-k` 个片段。引用里的 `score` 是向量相似度，重排分数另见 DEBUG 日志。
+- 用同一索引和题库分别关闭、开启重排跑 `RagEvalRunner`。通过 `-Deval.note` 记录两次设置，在评测汇总中比较命中、答对、误拒、延迟，并按运行日志记录重排次数和 token 成本。
+
 ## 评测（M4：题库 + 自动跑分）
 
 - 题库：`eval/questions.json`，当前 28 题（20 个单点事实 + 2 个跨段综合 `hard` + 4 个近邻负例 + 2 个远距负例），每题带 `expectedSources` 与 `mustInclude` 事实关键词组。
@@ -268,13 +277,10 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
 | M3-A 多语料解析 | **已完成** | md/Excel(POI)/docx/pdf/html(Tika) 三解析器；外置 `docs/` 16 文件 1.07MB（终版语料）；单测 + 实机验证 |
 | M3-B 分块策略对比 | **已完成** | `structured` 默认（md 按标题+面包屑、Excel 行级、其余 token）；16:40 收尾评测：可答 22/22 全过、平均 1227ms；F15 由 PDF 清噪修复、F14 由题库补同义词修复；N03 判分口径待定 |
 | M3-C TopK / 阈值调参 | **已完成** | 扫 topK {2,4}×阈值 {0.42,0.45,0.47,0.50}，五组检索命中率恒 95.5%；4/0.45 可复现（两次完全一致）；保留 4/0.45 基线，结论见 `test-result.md`「M3-C 实验结论」 |
-| M3-D 重排 | **已列入主线必做，待做** | 定位为「实践验证 + 原理讲解」：大召回 + rerank → topN，评测只要求基准不下降；记录延迟与调用成本 |
+| M3-D 重排 | **已实测，达到验收口径** | 28 题对照中，答对率 95.5%→100%，误拒率 4.5%→0%，平均耗时增加 221 ms。详见 `test-result.md` |
 | M4 最小评测集 | **基础设施已完成** | 28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表；**基线待用户重建索引后手动跑** |
 | M5 增强检索与工程化 | **进行中：pgvector + 增量去重** | pgvector 1674 切片，评测主要指标与 JSON 基线一致；元数据过滤 + 按 source 删除验证通过（仅能力验证，不接主链路）；增量/去重已实现（`POST /api/index/incremental`，离线单测 8 例），待真实环境实测；之后混合检索 → 多轮 |
 
 ## 下一步练习（建议顺序，与 `.agents/PROJECT_PLAN.md` 的 M 路线对齐）
 
-1. **M5 pgvector 持久化（已完成）**：PostgreSQL + pgvector 表 `vector_store`（1024 维、HNSW）；重建 1674 切片，评测与 JSON 基线一致 → 下一步做元数据过滤 / 按 `source` 删除验证
-2. **M5 增量入库（已实现，待实测）**：`POST /api/index/incremental` + `data/index-manifest.json`（SHA-256）→ 只对新增/修改文件重新 embedding，删除文件同步删向量，重复文件跳过
-3. **M3-D 重排（主线必做）**：大召回 + rerank → topN；只要求基准不下降，输出延迟与成本对比 + 能讲清 bi-encoder / cross-encoder 区别
-4. **M5 其余按需**：混合检索（BM25 + 向量 + RRF）→ 多轮对话（指代消解 / 查询改写）→ 限流 / Token 统计
+- **M5 其余按需**：混合检索（BM25 + 向量 + RRF）→ 多轮对话（指代消解 / 查询改写）→ 限流 / Token 统计
