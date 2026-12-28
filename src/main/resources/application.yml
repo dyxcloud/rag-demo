@@ -71,6 +71,8 @@ rag:
   docs-location: file:./docs/**
   # 向量库落盘位置（重启后不用重新调用 Embedding 接口）
   store-path: ./data/vector-store.json
+  # 增量索引 manifest：记录每个 source 上次成功入库的 SHA-256 和切片数，用来判断新增/修改/未变
+  manifest-path: ./data/index-manifest.json
   # 流式输出时相邻两个事件的最大等待时间，超时则终止并返回 failed 事件
   stream-timeout: 60s
   # 建库时每批 embedding 之间的间隔：不节流连续打接口会触发百炼 TPM 限流（429 Throttling.AllocationQuota）

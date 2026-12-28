@@ -25,7 +25,9 @@ src/main/java/com/example/ragdemo/
 │   ├── RagConfig.java             向量库（pgvector / simple 条件装配）/ RAG Advisor / ChatClient Bean
 │   └── RagProperties.java         绑定 application.yml 的 rag.* 配置
 ├── service/
-│   ├── IngestService.java         建库：读取 → 解析 → 切片 → 向量化 → 落盘
+│   ├── IngestService.java         建库：全量重建 reindex() + 增量 incrementalIndex()（解析 → 切片 → 向量化）
+│   ├── IndexManifestStore.java    增量 manifest 读写（source → SHA-256/chunkCount + 配置签名）
+│   ├── IndexReport.java           增量结果统计（新增/更新/删除/未变/重复/失败/写入切片数）
 │   ├── parser/                    多语料解析：DocumentParser + Markdown / Excel(POI) / Tika
 │   ├── chunk/                     分块策略（M3-B）：ChunkStrategyRouter + Token / Heading / Row 三种切法
 │   ├── RagService.java            问答：同步 ask + 流式 streamAsk
@@ -123,7 +125,24 @@ curl -X POST http://localhost:8080/api/index
 ```
 
 这一步会真正调用 Embedding 接口（会产生少量费用）。`rag.vector-store=pgvector`（默认）时写入 PostgreSQL 表 `vector_store`，写入即持久化；切到 `simple` 时保存在 `./data/vector-store.json`。
-**之后重启不会重复调用**，除非你改了文档、想重建（重建会先 `TRUNCATE` 清空再写入）。
+**之后重启不会重复调用**，除非你改了文档、想重建（重建会先 `TRUNCATE` 清空再写入）。全量重建结束后会重写 `data/index-manifest.json`（每个文件的 SHA-256 + 切片数 + 配置签名），作为增量索引的依据。
+
+### 1.5) 增量索引（M5：只处理变化的文件）
+
+```powershell
+curl -X POST http://localhost:8080/api/index/incremental
+# {"addedFiles":0,"updatedFiles":0,"deletedFiles":0,"unchangedFiles":16,"duplicateFiles":0,"failedFiles":0,"writtenChunks":0}
+```
+
+- **必须先跑过一次全量重建**生成 `data/index-manifest.json`；没有 manifest（或 manifest 与向量库不一致）时增量会直接报错并提示先全量重建。
+- 规则：
+  - 文件 SHA-256 与 manifest 一致 → **未变，跳过**（不解析、不调用 Embedding）；
+  - manifest 没有的新文件 → 解析 → 切片 → embedding → 入库（`addedFiles`）；
+  - 内容变了 → 按 `source` 删掉旧切片 → 重新解析/embedding（`updatedFiles`）；
+  - `docs/` 里删掉的文件 → 按 `source` 删掉它的全部切片（`deletedFiles`）；
+  - 新文件内容与其它已入库文件完全相同 → **重复，跳过不重复向量化**（`duplicateFiles`；若原本入库过的文件被改成与另一文件相同，会先删旧切片再去重）；
+  - 改了分块策略/大小/重叠、embedding 模型或向量库 → 配置签名变化，增量拒绝执行，请全量重建。
+- 增量操作在 `http/index.http` 里有对应请求；必测场景和预期见 `.workbuddy/memory/2026-12-27.md` 与对话记录。
 
 ### 2) 提问
 
@@ -237,6 +256,7 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
 - 只有向量检索，没有关键词检索 → 生产用 **BM25 + 向量混合检索 + RRF 融合**
 - 切片按固定 token 数，不看文档结构 → 可改为按标题层级切
 - 没有多轮对话、没有鉴权
+- 增量索引以**文件**为粒度（SHA-256）：文件改了会整文件重新切片/embedding，不做行级或块级 diff；内容重复的文件只保留排序在前的一份，副本不入库；改分块/embedding/向量库配置后必须全量重建（增量会拒绝执行）
 - 评测 v1 是「关键词组 + 拒答话术」自动判分，没有引入 LLM 裁判；开放题/同义表达覆盖有限，也没有人工抽检一致率数据
 
 ## 学习进度（2026-12-24）
@@ -250,11 +270,11 @@ mvn -B test -Dtest=RagEvalRunner -Deval.note="topk4 thr0.45 chunk400"
 | M3-C TopK / 阈值调参 | **已完成** | 扫 topK {2,4}×阈值 {0.42,0.45,0.47,0.50}，五组检索命中率恒 95.5%；4/0.45 可复现（两次完全一致）；保留 4/0.45 基线，结论见 `test-result.md`「M3-C 实验结论」 |
 | M3-D 重排 | **已列入主线必做，待做** | 定位为「实践验证 + 原理讲解」：大召回 + rerank → topN，评测只要求基准不下降；记录延迟与调用成本 |
 | M4 最小评测集 | **基础设施已完成** | 28 题题库 + `RagEvalRunner` + `test-result.md` 汇总表；**基线待用户重建索引后手动跑** |
-| M5 增强检索与工程化 | **进行中：pgvector 持久化已完成** | 重建 1674 切片；评测主要指标与 JSON 基线一致（命中 95.5% / 覆盖 93.2% / 答对 90.9% / 拒答 100%，见 `test-result.md` 2026-12-27 行）；待做元数据过滤 / 按 source 删除 → 增量/去重 → 混合检索 → 多轮 |
+| M5 增强检索与工程化 | **进行中：pgvector + 增量去重** | pgvector 1674 切片，评测主要指标与 JSON 基线一致；元数据过滤 + 按 source 删除验证通过（仅能力验证，不接主链路）；增量/去重已实现（`POST /api/index/incremental`，离线单测 8 例），待真实环境实测；之后混合检索 → 多轮 |
 
 ## 下一步练习（建议顺序，与 `.agents/PROJECT_PLAN.md` 的 M 路线对齐）
 
 1. **M5 pgvector 持久化（已完成）**：PostgreSQL + pgvector 表 `vector_store`（1024 维、HNSW）；重建 1674 切片，评测与 JSON 基线一致 → 下一步做元数据过滤 / 按 `source` 删除验证
-2. **M5 增量入库**：文件哈希 manifest → 只对新增/修改文件重新 embedding，删除文件同步删向量
+2. **M5 增量入库（已实现，待实测）**：`POST /api/index/incremental` + `data/index-manifest.json`（SHA-256）→ 只对新增/修改文件重新 embedding，删除文件同步删向量，重复文件跳过
 3. **M3-D 重排（主线必做）**：大召回 + rerank → topN；只要求基准不下降，输出延迟与成本对比 + 能讲清 bi-encoder / cross-encoder 区别
 4. **M5 其余按需**：混合检索（BM25 + 向量 + RRF）→ 多轮对话（指代消解 / 查询改写）→ 限流 / Token 统计

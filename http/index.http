@@ -27,7 +27,23 @@ POST {{host}}/api/index
     client.log("本次写入切片数：" + response.body.chunks);
 %}
 
-### 2. 建库后再问一次（确认向量库已就绪）
+### 2. 增量索引（只处理新增 / 修改 / 删除的文件，未变文件跳过不调用 Embedding）
+// 第一次使用前必须先跑过上面的全量重建（生成 data/index-manifest.json）
+# @name indexIncremental
+POST {{host}}/api/index/incremental
+
+> {%
+    client.test("返回 200", function () {
+        client.assert(response.status === 200, "期望 200，实际 " + response.status);
+    });
+    client.test("有增量统计字段", function () {
+        client.assert(response.body.unchangedFiles !== undefined && response.body.writtenChunks !== undefined,
+            "应返回 addedFiles/updatedFiles/deletedFiles/unchangedFiles/duplicateFiles/failedFiles/writtenChunks");
+    });
+    client.log("增量结果：" + JSON.stringify(response.body));
+%}
+
+### 3. 建库后再问一次（确认向量库已就绪）
 // 依赖上一个请求的结果不重要，这条只是快速冒烟
 GET {{host}}/api/ask?q=年假有几天
 

@@ -3,6 +3,7 @@ package com.example.ragdemo.api;
 import com.example.ragdemo.api.dto.AskResponse;
 import com.example.ragdemo.api.dto.RagStreamEvent;
 import com.example.ragdemo.config.RagProperties;
+import com.example.ragdemo.service.IndexReport;
 import com.example.ragdemo.service.IngestService;
 import com.example.ragdemo.service.RagService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -37,11 +38,21 @@ public class RagController {
         this.environment = environment;
     }
 
-    /** 建库/重建索引：curl -X POST http://localhost:8080/api/index */
+    /** 建库/重建索引（全量重建，会清空后重灌 + 重写 manifest）：curl -X POST http://localhost:8080/api/index */
     @PostMapping("/index")
     public Map<String, Object> index() throws IOException {
         int chunks = ingestService.reindex();
         return Map.of("chunks", chunks);
+    }
+
+    /**
+     * 增量索引：按文件 SHA-256 manifest 只处理新增 / 修改 / 删除的文件，未变文件不调用 Embedding、不重复切片。
+     * 返回 { addedFiles, updatedFiles, deletedFiles, unchangedFiles, duplicateFiles, failedFiles, writtenChunks }。
+     * 注意：首次使用增量前必须先跑一次全量重建生成 manifest。
+     */
+    @PostMapping("/index/incremental")
+    public IndexReport incrementalIndex() throws IOException {
+        return ingestService.incrementalIndex();
     }
 
     /**

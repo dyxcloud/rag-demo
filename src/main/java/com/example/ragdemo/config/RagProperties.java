@@ -23,6 +23,8 @@ public record RagProperties(
         String chunkStrategy,
         String docsLocation,
         String storePath,
+        /** 增量索引的 manifest 文件路径：记录每个 source 上次入库时的 SHA-256 与切片数 */
+        String manifestPath,
         String systemPrompt,
         Duration streamTimeout,
         /** 建库时每批 embedding 之间的等待间隔：连续无间隔打接口容易触发 TPM 限流（429 Throttling.AllocationQuota） */

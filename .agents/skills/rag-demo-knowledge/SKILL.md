@@ -104,6 +104,15 @@ ChatClientResponse.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT);
 - **元数据过滤验证（2026-12-27）**：主链路不启用过滤（决策见 AGENTS §六）；验证用手动 runner `src/test/.../eval/VectorStoreFilterRunner`（`mvn -B test -Dtest=VectorStoreFilterRunner`，需 Docker Desktop + `rag-pgvector` 运行）。用法：`SearchRequest.builder().query(q).topK(k).similarityThreshold(t).filterExpression(filter).build()`，filter 用 `new FilterExpressionBuilder().eq("source", "...").build()`（Builder 同时支持字符串形式）；删除 `vectorStore.delete(fb.eq("source", "docs/oncall-runbook.md").build())`。runner 方法加 `@Transactional`，删除与查询走同一事务，测试结束自动回滚、不破坏 1674 条数据；写死的 source 是 `docs/oncall-runbook.md`，对照 source 是 `docs/employee-handbook.md`。
   - 已实跑（2026-12-27）：过滤 source 命中 3 片全为 oncall-runbook；type=excel 命中 4 片全为 excel；不存在的 source 命中 0；按 source 删除 1674→1671（该 source 3 片），employee-handbook 仍 3；`@Transactional` 回滚后数据库仍 1674 条。
 
+## 增量索引 / 去重（M5，2026-12-27）
+
+- 入口：`POST /api/index/incremental` → `IndexReport`（`addedFiles / updatedFiles / deletedFiles / unchangedFiles / duplicateFiles / failedFiles / writtenChunks`）。
+- manifest：`rag.manifest-path`（默认 `./data/index-manifest.json`），`IndexManifestStore` 读写，JSON 结构 `{configSignature, files:{source:{sha256, chunkCount}}}`；SHA-256 用 JDK 17 `HexFormat`。
+- 典型报错「向量库里有 N 个切片但没有 manifest」「manifest 有 N 个文件记录但向量库为空」「索引配置已变化」→ 都是先执行 `POST /api/index` 全量重建。首次使用增量前必须有 manifest（旧的 pgvector 数据也要先全量一次）。
+- 规则：未变（hash 相同）跳过不 embed；新增→入库；修改→先按 source 删旧再入库；删除→按 source 删；hash 与其他已入库文件相同→重复跳过（若原本入库过的文件改成重复内容，先删旧切片并移出 manifest）；解析失败保留旧索引等下次重试；embed 失败清该 source 残留并移出 manifest（按新增重试）。`reindex()` 全量重建后重写 manifest（全量也做内容去重，按路径序保留第一份）。
+- 配置签名 `chunkStrategy|chunkSize|chunkOverlap|vectorStore|embedding.model|embedding.dimensions`：改任一项增量拒绝执行，必须全量重建。
+- 离线单测：`IngestServiceIncrementalTest`（8 例：新增/未变/重复新增/修改/改成重复/删除/manifest 丢失/配置签名变化），用 SimpleVectorStore + 伪 EmbeddingModel 桩 + 临时 docs，不依赖 Spring/DB/真实 API。
+
 ## 调参优先级
 
 回答不对时，先看 `citations` 里有没有正确片段：

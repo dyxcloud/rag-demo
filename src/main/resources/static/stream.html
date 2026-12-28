@@ -128,6 +128,7 @@
         .log div { white-space: pre-wrap; word-break: break-all; }
         .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
         .card-head .section-title { margin: 0; }
+        .index-actions { display: flex; flex-wrap: wrap; gap: 8px; }
         .meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; font-size: 12px; }
         .meta .row { display: flex; gap: 8px; min-width: 0; }
         .meta .k { color: var(--muted); flex: 0 0 86px; }
@@ -150,10 +151,13 @@
     <div class="card">
         <div class="card-head">
             <p class="section-title">调试信息</p>
-            <button id="indexBtn" class="ghost" type="button">手动重建索引（POST /api/index）</button>
+            <div class="index-actions">
+                <button id="incrementalIndexBtn" class="ghost" type="button" disabled>增量索引</button>
+                <button id="indexBtn" class="ghost" type="button" disabled>手动重建索引（POST /api/index）</button>
+            </div>
         </div>
         <div id="meta" class="meta">加载中…</div>
-        <div id="indexStatus" class="index-status"></div>
+        <div id="indexStatus" class="index-status" role="status"></div>
     </div>
 
     <div class="card">
@@ -195,6 +199,7 @@
     const logEl = document.getElementById('log');
     const metaEl = document.getElementById('meta');
     const indexBtn = document.getElementById('indexBtn');
+    const incrementalIndexBtn = document.getElementById('incrementalIndexBtn');
     const indexStatusEl = document.getElementById('indexStatus');
 
     let controller = null;
@@ -349,7 +354,7 @@
         });
     });
 
-    // ---------- 调试信息面板：模型 / 语料分片数 / RAG 参数 / 手动建库 ----------
+    // ---------- 调试信息面板：模型 / 语料分片数 / RAG 参数 / 索引操作 ----------
     const META_FIELDS = [
         ['对话模型', s => s.chatModel],
         ['向量模型', s => `${s.embeddingModel}（${s.embeddingDimensions} 维）`],
@@ -368,6 +373,11 @@
     function setIndexStatus(text, cls) {
         indexStatusEl.textContent = text;
         indexStatusEl.className = 'index-status' + (cls ? ' ' + cls : '');
+    }
+
+    function setIndexButtonsDisabled(disabled) {
+        indexBtn.disabled = disabled;
+        incrementalIndexBtn.disabled = disabled;
     }
 
     function renderStatus(s) {
@@ -389,45 +399,60 @@
     }
 
     async function loadStatus() {
+        let serverIndexing = false;
         try {
             const resp = await fetch('/api/status', { cache: 'no-store' });
             const data = await resp.json().catch(() => ({}));
             if (!resp.ok) throw new Error(data.detail || data.error || ('HTTP ' + resp.status));
             renderStatus(data);
-            indexBtn.disabled = indexRunning || !!data.indexing;
-            if (!indexRunning && data.indexing) {
-                setIndexStatus('服务端正在建库中…', 'warn');
-            }
-            return data;
+            serverIndexing = !!data.indexing;
         } catch (e) {
             metaEl.innerHTML = '';
             const err = document.createElement('div');
             err.className = 'v err';
             err.textContent = '读取 /api/status 失败：' + (e.message || '未知错误');
             metaEl.appendChild(err);
-            return null;
+        } finally {
+            setIndexButtonsDisabled(indexRunning || serverIndexing);
+            if (serverIndexing) setTimeout(loadStatus, 2000);
         }
     }
 
-    indexBtn.addEventListener('click', async () => {
+    async function runIndex(incremental) {
         if (indexRunning) return;
-        if (!confirm('将重新解析 docs/ 并调用 Embedding 接口（会产生调用费用），确认重建索引？')) return;
         indexRunning = true;
-        indexBtn.disabled = true;
-        setIndexStatus('建库中，请保持页面打开（耗时取决于切片数量，可能要几分钟）…', 'warn');
+        setIndexButtonsDisabled(true);
+        const action = incremental ? '增量索引' : '全量重建';
+        const endpoint = incremental ? '/api/index/incremental' : '/api/index';
+        setIndexStatus(`正在${action}，请保持页面打开…`, 'warn');
         const startedAt = performance.now();
         try {
-            const resp = await fetch('/api/index', { method: 'POST' });
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok) throw new Error(data.detail || data.error || ('HTTP ' + resp.status));
+            const resp = await fetch(endpoint, { method: 'POST' });
+            const data = await resp.json().catch(() => null);
+            if (!resp.ok) throw new Error(data?.detail || data?.error || ('HTTP ' + resp.status));
+            if (!data) throw new Error('服务端未返回索引结果');
             const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
-            setIndexStatus(`建库完成：${data.chunks} 个切片，耗时 ${seconds}s`, 'ok');
+            if (incremental) {
+                const summary = `新增 ${data.addedFiles}、更新 ${data.updatedFiles}、删除 ${data.deletedFiles}、`
+                    + `未变 ${data.unchangedFiles}、重复 ${data.duplicateFiles}、失败 ${data.failedFiles} 个文件，`
+                    + `写入 ${data.writtenChunks} 个切片，耗时 ${seconds}s`;
+                const outcome = data.failedFiles > 0 ? '完成，有文件处理失败' : '完成';
+                setIndexStatus(`${action}${outcome}：${summary}`, data.failedFiles > 0 ? 'warn' : 'ok');
+            } else {
+                setIndexStatus(`${action}完成：${data.chunks} 个切片，耗时 ${seconds}s`, 'ok');
+            }
         } catch (e) {
-            setIndexStatus('建库失败：' + (e.message || '未知错误'), 'err');
+            setIndexStatus(`${action}失败：` + (e.message || '未知错误'), 'err');
         } finally {
             indexRunning = false;
             await loadStatus();
-            indexBtn.disabled = false;
+        }
+    }
+
+    incrementalIndexBtn.addEventListener('click', () => runIndex(true));
+    indexBtn.addEventListener('click', () => {
+        if (confirm('将重新解析 docs/ 并调用 Embedding 接口（会产生调用费用），确认重建索引？')) {
+            return runIndex(false);
         }
     });
 
